@@ -61,8 +61,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Health and quota status
 - [ ] Full admin panel: users, Connectors page with settings forms generated from each manifest, health, match review
 - [ ] Exit check: a download job relays a tagged file, resumes after an interruption where the source allows, leaves
-      nothing on IceTune's disk, converts FLAC to Opus with tags intact, and counts against the source's cap only once
-      the client confirms the save; a test ad segment is returned with its item; a second user sees only the
+      nothing on IceTune's disk, converts FLAC to Opus with tags intact, reserves the source's cap when it is made and
+      settles it when the client confirms the save; a test ad segment is returned with its item; a second user sees only the
       connectors they're allowed
 
 ## Platform gate (owner)

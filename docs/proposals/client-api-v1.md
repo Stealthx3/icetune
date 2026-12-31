@@ -1,8 +1,8 @@
 # Proposal: IceTune client API v1
 
-_Status: proposal, revision 2 (31 Dec 2026), after the first review. No code is built against it until it is accepted._
+_Status: proposal, revision 3 (31 Dec 2026), after the second review. No code is built against it until it is accepted._
 _Description: [`openapi/icetune-api-v1.yaml`](../../openapi/icetune-api-v1.yaml) (OpenAPI 3.1.1), version
-`1.0.0-draft.2`._
+`1.0.0-draft.3`._
 
 ## Scope
 
@@ -17,7 +17,10 @@ Milestones fill it in:
 | metadata | F1 with the connector's own tags; F3 adds MusicBrainz, art and lyrics | n/a |
 | imports | F3 | 501 |
 | segments, downloads, recordings | F4 | 501 |
-| requested output `format`, fallback to the next source | F2 (formats with F4's conversion) | `original` only; others 422 `format-unavailable` |
+| art | F1 with the connector's own images; F3 adds the Cover Art Archive | n/a |
+| fallback to the next source | F2 | the first source only |
+| an output `format` that one of the item's sources already has | F2 | `original` only; others 422 `format-unavailable` |
+| an output `format` that needs conversion | F4 | 422 `format-unavailable` |
 
 `GET /version` lists the features that work, so a client never has to guess from IceTune's version number.
 
@@ -42,12 +45,24 @@ Milestones fill it in:
 3. **User isolation never fails open.** A token is issued either for one user or for several (`users: multiple` in
    `GET /api/v1/me`). A multiple-user token must name the user in `X-IceTune-User` on every user-scoped request;
    without it the request gets 400 `user-required`, never another user's data. A single-user token that sends the
-   header also gets 400. The header is reserved now; F2 adds the administrator's mapping of users to clients.
+   header also gets 400 (`user-not-allowed`). The header is reserved now; F2 adds the administrator's mapping of users
+   to clients.
+   - A user the administrator hasn't mapped to the client gets 403 `user-unknown`, never an empty or shared view.
+   - Idempotency keys, cursors, jobs and stream URLs belong to the token **and** the user. User B repeating user A's
+     key makes B's own job, and B using A's cursor gets 400 `cursor-invalid`.
 4. **Stream URLs are reusable capabilities.**
    - `resolve` returns `/api/v1/streams/{stream}`, holding a random id of at least 128 bits, never the client's token.
    - The URL can be opened any number of times, because seeking sends new range requests.
-   - Each request extends its expiry while the stream is in use; unused, it expires after a few minutes.
-   - Revoking the token, or removing its `stream` scope, ends every stream URL it created at once.
+   - **Idle time:** each request moves `expires_at` on by the item's duration, and never by less than 30 minutes*, so
+     a paused podcast survives. A live stream gets 30 minutes*. An item of unknown length has no idle limit, only the
+     maximum below.
+   - **Maximum:** the URL ends 24 hours* after `resolve` (`ends_at`), however much it is used, and an open response is
+     closed then. The client asks for a new URL. A leaked URL therefore never lives longer than a day.
+   - **One source per stream:** IceTune may fall back to another source only until the first audio byte is sent. After
+     that the stream stays on that source, so a later range never comes from a different file. An `ETag` names the
+     file, and `If-Range` works. If the source fails later, the request gets 502 and the client resolves again.
+   - **It ends at once** when the token is revoked or loses its `stream` scope, when the user is no longer mapped to
+     the client, or when the user may no longer use the connector instance that serves it.
    - Stream responses carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, and IceTune redacts the id
      in its logs.
 5. **The source format on every stream**, both in the `resolve` response (`source_format` and the delivered
@@ -59,23 +74,44 @@ Milestones fill it in:
    - **Splits:** the requested id stays with the part that keeps most of its sources, and `split_into` lists the parts
      that took the rest.
    - The F2 change feed will report merges and splits as events.
+   - **Rebuilds:** ids and aliases survive a rebuild of IceTune's database. An id is derived from the connector
+     instance and the source's own key when the item is first seen, so scanning again gives the same id. The register
+     of aliases, splits and removed items can't be derived, so it is kept apart from everything a rebuild throws away,
+     and is part of IceTune's backup.
+   - **Gone, or without a source for now:** the plug-in deletes entries whose item is gone, so the two must never look
+     alike.
+
+     | Answer | Meaning | Client |
+     | --- | --- | --- |
+     | 200 with empty `sources` | known, but nothing can supply it now | keeps the entry, shows it as unavailable |
+     | 410 `item-gone` | removed for good, recorded in the register | may delete the entry |
+     | 404 `not-found` | IceTune doesn't know this id | keeps the entry and reports it |
+     | 403 `instance-forbidden` | this user may not use any instance that has it | keeps the entry |
+
+     Only 410 allows a deletion. If a register were ever lost, IceTune would answer 404 rather than have every client
+     empty its library.
 7. **Several sources per item.** An item's `sources` list each connector instance that can supply it (`instance`,
    `connector`, format, playable, downloadable), in the order IceTune would try them for this client.
    `resolve`, downloads and recordings can name a preferred `instance`.
 8. **Downloads and recordings relay and keep nothing.** The file endpoint streams the tagged file as it is produced,
    and the job reports `size`, `sha256`, `suggested_path`, `license` and `tags`. The client confirms the save with
-   size and SHA-256; only the confirmation counts against the source's cap and adds the file to the client's holdings.
-   Items carry a `downloadable` flag.
+   size and SHA-256, which adds the file to its holdings. Items carry a `downloadable` flag.
+   - **Caps:** creating the job reserves one download of the source's cap (429 `cap-reached` when none is left).
+     Confirming settles it; cancelling or failing releases it.
+   - **No way round:** once the whole file was sent, the download counts, even if the client then cancels or never
+     confirms. Otherwise a client could take every file and cancel each time.
+   - An unconfirmed job expires 24 hours* after it becomes ready.
 9. **Recordings separate stop from cancel.** `POST …/stop` ends the recording and keeps what was recorded, so the file
    completes and can be confirmed. `DELETE` cancels and discards it; nothing is counted. A recording can also be
    announced with a future `start`, so IceTune starts identifying the station's songs in time.
 10. **Imports match, never fetch.** Entries in an imported file are matched against IceTune's sources, and URLs inside
     the file are never fetched. Limits: 5 MiB per file and 10,000 entries (413 beyond either).
 11. **Robust job creation.** Imports, downloads and recordings accept an `Idempotency-Key` (24 hours). Repeating a
-    request with the same key returns the first job. Each also declares 429.
+    request with the same key and body returns the first job; the same key with another body gets 409
+    `idempotency-conflict`. Each also declares 429.
 12. **Errors and partial results.**
-    - **Problem documents:** errors are RFC 9457 documents. The types IceTune uses include `user-required`,
-      `cursor-expired`, `format-unavailable`, `source-failed` and `not-implemented`.
+    - **Problem documents:** errors are RFC 9457 documents, and `type`, `title` and `status` are always present. The
+      types are fixed literally (table below); a client branches on `type` only.
     - **Partial search:** a search or browse where some connector instances failed still answers 200, with
       `partial: true` and an `errors` list naming the instances.
     - **Cursors:** paging uses `limit`, `cursor` and `next`. Cursors expire; an expired cursor gets 410
@@ -89,6 +125,47 @@ Milestones fill it in:
     reference Compose file publishes it on the host's 127.0.0.1 only, and the administrator opens it to a private
     network or a reverse proxy. Listening on loopback inside the container would make the published port unreachable.
 16. **Default port 8740.** IANA lists 8734–8749 as unassigned, and no IceSuite service uses it.
+
+17. **Art has its own operation.** Every `art` address is `/api/v1/art/{art}`, with the client's token and the
+    `catalogue` scope like the rest of the catalogue. The same id always means the same image, so clients can cache
+    it. Raster images only, never SVG, which can carry scripts. Alternative: public addresses with an unguessable id,
+    which any web page could show, but which would outlive a revoked token.
+
+_\* Starting values; the owner can change them._
+
+## Problem types
+
+Each is `urn:icetune:problem:` plus the name. Spelling and meaning never change within v1. New ones may be added, and
+a client treats an unknown one by its status. A URN rather than a web address, because an address would change if the
+repository or its owner's name did.
+
+| Name | Status | When |
+| --- | --- | --- |
+| `invalid-request` | 400 | a parameter or body doesn't fit the description |
+| `user-required` | 400 | a token for several users didn't name one |
+| `user-not-allowed` | 400 | a single-user token named a user |
+| `cursor-invalid` | 400 | not a cursor of this token, user and query |
+| `token-invalid` | 401 | no token, or it is unknown or revoked |
+| `scope-missing` | 403 | the token lacks the operation's scope |
+| `user-unknown` | 403 | the user isn't mapped to this client |
+| `instance-forbidden` | 403 | the user may use no instance that has the item |
+| `not-found` | 404 | IceTune doesn't know the id |
+| `no-source` | 409 | the item has no source for now, so it can't be resolved, downloaded or recorded |
+| `idempotency-conflict` | 409 | the same key with a different body |
+| `job-state` | 409 | the job's state doesn't allow it, such as confirming an unfinished one |
+| `confirmation-mismatch` | 409 | size or SHA-256 differs from the file sent |
+| `item-gone` | 410 | the item was removed for good |
+| `cursor-expired` | 410 | start the listing again |
+| `stream-ended` | 410 | resolve again |
+| `job-expired` | 410 | create a new job |
+| `too-large` | 413 | an import over 5 MiB or 10,000 entries |
+| `range-invalid` | 416 | the range is outside the file |
+| `format-unavailable` | 422 | the output format isn't available for this item in this version |
+| `rate-limited` | 429 | wait for `Retry-After` |
+| `cap-reached` | 429 | the source's cap is used up until its next period |
+| `internal-error` | 500 | a fault in IceTune |
+| `not-implemented` | 501 | declared, but not built in this version |
+| `source-failed` | 502 | the source failed and no fallback could serve it |
 
 ## Versioning and stability
 
@@ -105,12 +182,21 @@ Milestones fill it in:
 - v1 freezes at IceTune 1.0, not at the alpha.
 - The user header is accepted with point 3.
 - `folder` stays as an item kind for browse levels that aren't media.
-- Port 8740: IANA shows it unassigned (8734–8749). It stays the default.
+- Port 8740 stays the default. IANA's
+  [service name and port number registry](https://www.iana.org/assignments/service-names-port-numbers/) lists
+  8734–8749 as unassigned (checked again 31 Dec 2026).
 
-## Where I differ from the review
+**Second review:** every point is taken over, and so is everything it called expensive to change later: literal
+problem types, "gone" against "without a source for now", ids that survive a rebuild, and caps reserved when the job
+is made.
 
-Nothing substantive. One detail: the review asked for an error for `opus` in F1. I used one problem type,
-`format-unavailable` (422), for every output format that isn't available yet, rather than a special case for Opus.
+## Where I went further than the second review
+
+- **404 never means "gone".** The review had 404 for gone items. 410 `item-gone` says it explicitly, so a lost
+  database or a wrong address can't make a client delete its library.
+- **A cancel after the whole file was sent still counts.** Releasing on every cancel would leave the way round the cap
+  that the reservation is meant to close.
+- From the first revision: one type, `format-unavailable`, covers every output format that isn't available yet.
 
 ## Checking
 

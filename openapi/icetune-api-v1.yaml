@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# IceTune client API v1: proposal, revision 2 (31 Dec 2026). No code is built against it until it is accepted.
+# IceTune client API v1: proposal, revision 3 (31 Dec 2026). No code is built against it until it is accepted.
 openapi: 3.1.1
 info:
   title: IceTune client API
-  version: 1.0.0-draft.2
+  version: 1.0.0-draft.3
   summary: "One API for every IceTune client: search, browse, resolve, metadata, segments, imports, downloads and recordings."
   description: |
     Every client (IceTune-Jellyfin first) gets its own token from the administrator and sends it as
@@ -15,7 +15,11 @@ info:
     - Response enums are open (`x-extensible-enum`): a later v1 may add values, and clients treat an unknown value as
       "other". Unknown fields are ignored.
     - A token issued for several users (`users: multiple`) must name the user in `X-IceTune-User` on every user-scoped
-      request; without it the request fails with 400 `user-required`. Single-user tokens never send it.
+      request; without it the request fails with 400 `user-required`. Single-user tokens never send it. A user the
+      administrator hasn't mapped to the client gets 403 `user-unknown`.
+    - Only 410 `item-gone` means an item was removed for good. An item without a source for now still answers 200,
+      with empty `sources`; a 404 or 403 is never a reason to delete anything.
+    - Branch on a problem's `type`, never on its `title` or `detail`.
     - Operations a milestone hasn't built answer 501 with a problem document; `GET /version` lists what works.
     - Stream URLs are capabilities: keep them out of logs and don't share them.
   license:
@@ -192,7 +196,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "410":
-          $ref: "#/components/responses/CursorExpired"
+          $ref: "#/components/responses/BrowseGone"
         "429":
           $ref: "#/components/responses/TooManyRequests"
 
@@ -206,7 +210,9 @@ paths:
       summary: One item, by its current id or any id it was ever known by
       responses:
         "200":
-          description: The item. Its `id` may differ from the one asked for, after a merge.
+          description: >-
+            The item. Its `id` may differ from the one asked for, after a merge. `sources` is empty while no source
+            can supply it; keep it, because a source may come back.
           content:
             application/json:
               schema:
@@ -219,6 +225,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/ItemGone"
 
   /api/v1/items/{id}/metadata:
     parameters:
@@ -244,6 +252,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/ItemGone"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
 
   /api/v1/items/{id}/segments:
     parameters:
@@ -274,6 +286,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/ItemGone"
         "501":
           $ref: "#/components/responses/NotImplemented"
 
@@ -288,8 +302,10 @@ paths:
       description: >-
         Returns a stream URL on IceTune that a media player can open without a header, and the source's format. The
         URL holds an opaque capability, never the client's token. It can be opened any number of times (seeking sends
-        new range requests) until it expires; each request extends it while the stream is in use. Revoking the token,
-        or removing its stream scope, ends it at once.
+        new range requests) until it ends: at `expires_at` when unused, which each request moves on, or at `ends_at`
+        whatever happens. Then resolve again. It also ends at once when the token is revoked or loses its stream
+        scope, when the user is no longer mapped to the client, or when the user may no longer use the connector
+        instance that serves it. An item with no source for now gets 409 no-source.
       security:
         - clientToken: [stream]
       requestBody:
@@ -315,6 +331,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Problem"
+        "410":
+          $ref: "#/components/responses/ItemGone"
         "422":
           $ref: "#/components/responses/FormatUnavailable"
         "429":
@@ -329,8 +347,11 @@ paths:
       summary: The audio of a resolved stream
       description: >-
         Opened by the media player from the URL `resolve` returned; needs no Authorization header. Supports range
-        requests where the source does. Responses carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`;
-        IceTune redacts the capability in its logs.
+        requests where the source does. IceTune may fall back to another source only until the first audio byte is
+        sent; from then on the stream stays on that one source, so ranges always come from the same file. If that
+        source fails later, the request fails with 502 and the client resolves again. Responses carry `ETag` (not on
+        live streams), `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; IceTune redacts the capability
+        in its logs.
       security:
         - {}
       parameters:
@@ -345,6 +366,12 @@ paths:
           required: false
           schema:
             type: string
+        - name: If-Range
+          in: header
+          required: false
+          description: The ETag of an earlier response; when the file has changed since, the whole file is sent (200).
+          schema:
+            type: string
       responses:
         "200":
           $ref: "#/components/responses/Audio"
@@ -353,7 +380,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "410":
-          description: The stream URL has expired or was revoked; resolve again.
+          description: The stream URL has ended (expired, or its token, user or instance lost access; type stream-ended). Resolve again.
           content:
             application/problem+json:
               schema:
@@ -362,6 +389,81 @@ paths:
           $ref: "#/components/responses/Problem"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/SourceFailed"
+
+  /api/v1/art/{art}:
+    get:
+      tags: [catalogue]
+      operationId: getArt
+      summary: A cover, artist or station image
+      description: >-
+        The address every `art` field points to. Needs the client's token like the rest of the catalogue, so a web
+        page fetches it with the header and not from a bare `img` address. Raster images only, never SVG; responses
+        carry `X-Content-Type-Options: nosniff`.
+      parameters:
+        - name: art
+          in: path
+          required: true
+          description: Opaque id from an `art` address. The same id always means the same image.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{16,128}$"
+        - $ref: "#/components/parameters/User"
+        - name: size
+          in: query
+          description: The longest side wanted, in pixels. IceTune may answer with the nearest size it has.
+          schema:
+            type: integer
+            minimum: 32
+            maximum: 2048
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The image
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              description: private, with a maximum age
+              schema:
+                type: string
+            X-Content-Type-Options:
+              description: Always nosniff
+              schema:
+                type: string
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                contentMediaType: image/jpeg
+            image/png:
+              schema:
+                type: string
+                contentMediaType: image/png
+            image/webp:
+              schema:
+                type: string
+                contentMediaType: image/webp
+        "304":
+          description: Unchanged since the ETag in If-None-Match
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
         "502":
           $ref: "#/components/responses/SourceFailed"
 
@@ -401,6 +503,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Problem"
         "413":
           $ref: "#/components/responses/Problem"
         "429":
@@ -424,18 +528,27 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ImportJob"
+        "400":
+          $ref: "#/components/responses/Problem"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
 
   /api/v1/downloads:
     post:
       tags: [jobs]
       operationId: createDownload
       summary: Start a download job for an item the client wants to keep
+      description: >-
+        Creating the job reserves one download of the source's cap, so jobs that are never confirmed can't get around
+        it; a cap with nothing left gets 429 cap-reached. Confirming settles the reservation. Cancelling or failing
+        before the whole file was sent releases it. A job whose file was sent in full counts even if it is then
+        cancelled or never confirmed. A job expires 24 hours after it becomes ready.
       security:
         - clientToken: [download]
       parameters:
@@ -458,6 +571,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "410":
+          $ref: "#/components/responses/ItemGone"
         "422":
           $ref: "#/components/responses/FormatUnavailable"
         "429":
@@ -481,27 +598,35 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TransferJob"
+        "400":
+          $ref: "#/components/responses/Problem"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
     delete:
       tags: [jobs]
       operationId: cancelDownload
-      summary: Cancel a download job; nothing is counted
+      summary: Cancel a download job; its reservation is released unless the whole file was already sent
       security:
         - clientToken: [download]
       responses:
         "204":
           description: Cancelled
+        "400":
+          $ref: "#/components/responses/Problem"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
   /api/v1/downloads/{job}/file:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -518,17 +643,31 @@ paths:
           required: false
           schema:
             type: string
+        - name: If-Range
+          in: header
+          required: false
+          description: The ETag of an earlier response; when the file has changed since, the whole file is sent (200).
+          schema:
+            type: string
       responses:
         "200":
           $ref: "#/components/responses/Audio"
         "206":
           $ref: "#/components/responses/Audio"
+        "400":
+          $ref: "#/components/responses/Problem"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/JobExpired"
+        "416":
+          $ref: "#/components/responses/Problem"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
         "502":
           $ref: "#/components/responses/SourceFailed"
   /api/v1/downloads/{job}/confirm:
@@ -538,7 +677,7 @@ paths:
     post:
       tags: [jobs]
       operationId: confirmDownload
-      summary: Confirm the file was saved; only then does it count against the source's cap
+      summary: Confirm the file was saved; settles the reservation and adds the file to the client's holdings
       security:
         - clientToken: [download]
       requestBody:
@@ -550,6 +689,8 @@ paths:
       responses:
         "204":
           description: Recorded in this client's holdings list
+        "400":
+          $ref: "#/components/responses/Problem"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -558,6 +699,10 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Problem"
+        "410":
+          $ref: "#/components/responses/JobExpired"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
 
   /api/v1/recordings:
     post:
@@ -587,6 +732,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "410":
+          $ref: "#/components/responses/ItemGone"
         "422":
           $ref: "#/components/responses/FormatUnavailable"
         "429":
@@ -610,12 +759,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TransferJob"
+        "400":
+          $ref: "#/components/responses/Problem"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
     delete:
       tags: [jobs]
       operationId: cancelRecording
@@ -625,12 +778,16 @@ paths:
       responses:
         "204":
           description: Cancelled
+        "400":
+          $ref: "#/components/responses/Problem"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
   /api/v1/recordings/{job}/stop:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -648,6 +805,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/JobRef"
+        "400":
+          $ref: "#/components/responses/Problem"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -656,6 +815,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Problem"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
   /api/v1/recordings/{job}/file:
     parameters:
       - $ref: "#/components/parameters/JobId"
@@ -669,12 +830,18 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Audio"
+        "400":
+          $ref: "#/components/responses/Problem"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/JobExpired"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
         "502":
           $ref: "#/components/responses/SourceFailed"
   /api/v1/recordings/{job}/confirm:
@@ -696,6 +863,8 @@ paths:
       responses:
         "204":
           description: Recorded in this client's holdings list
+        "400":
+          $ref: "#/components/responses/Problem"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -704,6 +873,10 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Problem"
+        "410":
+          $ref: "#/components/responses/JobExpired"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
 
 components:
   securitySchemes:
@@ -736,8 +909,8 @@ components:
       required: false
       description: >-
         The user this request is for. Required with a token issued for several users (400 user-required without
-        it); never sent with a single-user token (400 if sent). User ids are mapped to the client by the
-        administrator (F2).
+        it); never sent with a single-user token (400 user-not-allowed). User ids are mapped to the client by the
+        administrator (F2); one that isn't mapped gets 403 user-unknown.
       schema:
         type: string
         pattern: "^[A-Za-z0-9._~-]{1,128}$"
@@ -752,7 +925,9 @@ components:
     Cursor:
       name: cursor
       in: query
-      description: The `next` value of the previous page. Cursors expire; an expired one gets 410 cursor-expired.
+      description: >-
+        The `next` value of the previous page. A cursor belongs to the token, user and query it was made for; with any
+        other it gets 400 cursor-invalid. Cursors expire; an expired one gets 410 cursor-expired.
       schema:
         type: string
         maxLength: 1024
@@ -760,7 +935,10 @@ components:
       name: Idempotency-Key
       in: header
       required: false
-      description: A client-chosen key; repeating a job creation with the same key within 24 hours returns the first job instead of making another.
+      description: >-
+        A client-chosen key. Repeating a job creation with the same key and body within 24 hours returns the first job
+        instead of making another; the same key with a different body gets 409 idempotency-conflict. Keys belong to
+        the token, user and operation, so another user's equal key is a different key.
       schema:
         type: string
         pattern: "^[A-Za-z0-9._~-]{8,128}$"
@@ -784,6 +962,10 @@ components:
           schema:
             type: string
         Accept-Ranges:
+          schema:
+            type: string
+        ETag:
+          description: Identifies the exact file behind the stream, for If-Range. Absent on live streams.
           schema:
             type: string
         Cache-Control:
@@ -817,7 +999,7 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Unauthorized:
-      description: No token, or a token that is unknown or revoked
+      description: No token, or a token that is unknown or revoked (token-invalid)
       headers:
         WWW-Authenticate:
           schema:
@@ -827,19 +1009,41 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Forbidden:
-      description: The token lacks this operation's scope, or the user may not use this connector instance
+      description: >-
+        The token lacks this operation's scope (scope-missing), the user isn't mapped to this client (user-unknown), or
+        the user may not use any connector instance that has the item (instance-forbidden)
       content:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
     NotFound:
-      description: No such item, job or stream for this client
+      description: >-
+        IceTune doesn't know this id for this client and user (not-found). Not a statement that something was removed:
+        an item removed for good gets 410 item-gone.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    ItemGone:
+      description: The item was removed for good and won't come back (item-gone); a client may delete its copy of the entry
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    BrowseGone:
+      description: The parent was removed for good (item-gone), or the cursor has expired (cursor-expired); the type says which
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    JobExpired:
+      description: The job has expired (job-expired); create a new one
       content:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
     CursorExpired:
-      description: The cursor has expired; start the listing again
+      description: The cursor has expired (cursor-expired); start the listing again
       content:
         application/problem+json:
           schema:
@@ -851,19 +1055,19 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     SourceFailed:
-      description: The source behind the item failed and no fallback could serve it
+      description: The source behind the item failed and no fallback could serve it (source-failed)
       content:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
     NotImplemented:
-      description: Declared in v1 but not built in this IceTune version; see the features in GET /version
+      description: Declared in v1 but not built in this IceTune version (not-implemented); see the features in GET /version
       content:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
     TooManyRequests:
-      description: This client, or the source behind the item, is over its limit
+      description: This client, or the source behind the item, is over its limit (rate-limited), or the source's cap is used up (cap-reached)
       headers:
         Retry-After:
           description: Seconds to wait
@@ -910,7 +1114,7 @@ components:
           type: array
           items:
             type: string
-            x-extensible-enum: [search, browse, resolve, metadata, segments, imports, downloads, recordings, formats]
+            x-extensible-enum: [search, browse, resolve, metadata, art, segments, imports, downloads, recordings, formats]
     Client:
       type: object
       required: [id, name, scopes, users]
@@ -963,7 +1167,9 @@ components:
         id:
           $ref: "#/components/schemas/ItemId"
         aliases:
-          description: Ids this item was known by before merges; each keeps resolving to it.
+          description: >-
+            Ids this item was known by before merges; each keeps resolving to it. Ids and aliases survive a rebuild of
+            IceTune's database.
           type: array
           items:
             $ref: "#/components/schemas/ItemId"
@@ -997,9 +1203,11 @@ components:
         art:
           type: string
           format: uri-reference
-          description: An image URL on IceTune
+          description: An image on IceTune, /api/v1/art/{art}; fetched with the client's token (getArt)
         sources:
-          description: Where this item can come from, in the order IceTune would try them for this client.
+          description: >-
+            Where this item can come from, in the order IceTune would try them for this client. Empty when no source
+            can supply it for now.
           type: array
           items:
             $ref: "#/components/schemas/Source"
@@ -1068,7 +1276,9 @@ components:
         lossless:
           type: boolean
     OutputFormat:
-      description: Formats a client can ask for. original is always available; the others arrive with F2 and F4 (422 format-unavailable before then).
+      description: >-
+        Formats a client can ask for. original always works. From F2 another format works when one of the item's sources
+        already has it; from F4 IceTune also converts. Anything else gets 422 format-unavailable.
       type: string
       enum: [original, flac, opus, mp3, aac]
       default: original
@@ -1082,7 +1292,7 @@ components:
           type: string
     Stream:
       type: object
-      required: [url, source_format, format, live, expires_at]
+      required: [url, source_format, format, live, expires_at, ends_at]
       properties:
         url:
           type: string
@@ -1102,7 +1312,14 @@ components:
         expires_at:
           type: string
           format: date-time
-          description: When the URL stops opening if unused; extended while the stream is in use
+          description: >-
+            When the URL ends if unused. Each request moves it on by the idle time: the item's duration, and never
+            less than 30 minutes; 30 minutes for a live stream; no idle limit when the duration is unknown. Never
+            later than ends_at.
+        ends_at:
+          type: string
+          format: date-time
+          description: When the URL ends whatever happens, 24 hours after resolve; an open response is closed then.
     Metadata:
       type: object
       properties:
@@ -1145,6 +1362,7 @@ components:
               url:
                 type: string
                 format: uri-reference
+                description: /api/v1/art/{art}
               kind:
                 type: string
                 x-extensible-enum: [front, back, artist, station]
@@ -1292,15 +1510,53 @@ components:
           format: uri-reference
         confirmed:
           type: boolean
+        cap:
+          type: string
+          description: What this job holds of the source's download cap; absent when the source has none
+          x-extensible-enum: [reserved, counted, released]
+        expires_at:
+          type: string
+          format: date-time
+          description: When the job ends if it isn't confirmed; set once it is ready
         error:
           $ref: "#/components/schemas/Problem"
     Problem:
-      description: RFC 9457 problem details. Types IceTune uses include user-required, cursor-expired, format-unavailable, source-failed and not-implemented.
+      description: >-
+        RFC 9457 problem details. Every error IceTune sends has one of the types below, spelled exactly so. A type's
+        meaning and spelling never change in v1; new ones may be added, and a client treats an unknown type by its
+        status. They are names, not addresses to open.
       type: object
+      required: [type, title, status]
       properties:
         type:
           type: string
-          format: uri-reference
+          format: uri
+          x-extensible-enum:
+            - urn:icetune:problem:invalid-request
+            - urn:icetune:problem:user-required
+            - urn:icetune:problem:user-not-allowed
+            - urn:icetune:problem:cursor-invalid
+            - urn:icetune:problem:token-invalid
+            - urn:icetune:problem:scope-missing
+            - urn:icetune:problem:user-unknown
+            - urn:icetune:problem:instance-forbidden
+            - urn:icetune:problem:not-found
+            - urn:icetune:problem:no-source
+            - urn:icetune:problem:idempotency-conflict
+            - urn:icetune:problem:job-state
+            - urn:icetune:problem:confirmation-mismatch
+            - urn:icetune:problem:item-gone
+            - urn:icetune:problem:cursor-expired
+            - urn:icetune:problem:stream-ended
+            - urn:icetune:problem:job-expired
+            - urn:icetune:problem:too-large
+            - urn:icetune:problem:range-invalid
+            - urn:icetune:problem:format-unavailable
+            - urn:icetune:problem:rate-limited
+            - urn:icetune:problem:cap-reached
+            - urn:icetune:problem:internal-error
+            - urn:icetune:problem:not-implemented
+            - urn:icetune:problem:source-failed
         title:
           type: string
         status:
