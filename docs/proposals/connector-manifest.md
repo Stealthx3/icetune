@@ -93,6 +93,7 @@ documents, no custom tags), so the YAML and JSON forms mean the same thing.
 
 ## Checking
 
-The schema and both examples are checked in the lab with the `jsonschema` package. A set of deliberately broken
-manifests (an unknown key, an IP host, a secret with a default, `entry` on a definition) must each fail. This runs on
-the next lab visit, before any loader code is written.
+CI checks the schema against the JSON Schema metaschema, both examples against the schema, and requires every file in
+`examples/connectors/invalid/` to be refused: an unknown key, an IP address as a host, a secret with a default, `entry`
+on a definition connector, a code connector without `entry`, and a missing `hosts`. These checks start once the CI pull
+request is merged into `main` and this branch picks it up.
