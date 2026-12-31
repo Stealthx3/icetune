@@ -46,3 +46,7 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   each connector under a user id of its own and then drops every right for good. If the isolation test shows that one
   connector can still reach another's memory, files or port, each connector gets its own container instead — _why:_
   one container per connector asks too much of a home server; the proof comes before anything is built on it
+- **2026-12-31** · decision · session (owner may veto) · The runner gets no network (`network_mode: none`) instead of
+  an internal one. Connectors reach the gateway through a loopback socket that the launcher hands to IceTune, and
+  IceTune commands the launcher over a Unix socket on a shared volume (built and tested in icetune#8) — _why:_ on an
+  internal network the admin port and the Docker host's bridge address stay reachable unless each is closed separately

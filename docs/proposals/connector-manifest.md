@@ -72,7 +72,7 @@ version it declares:
 | `hosts` | yes | Fixed hosts, each with `schemes` (default `https`), `ports` (default: the schemes' own) and a `purpose` (required). An empty list with no `open_hosts` means no network at all |
 | `open_hosts` | no | Hosts chosen by people or content (see below) |
 | `limits` | no | `requests`: token buckets, per host or for all hosts. `caps`: counted allowances |
-| `resources` | no, `code` only | `memory_mb` (default 128) and `cpu` (default 0.5). The administrator can lower them; IceTune caps them |
+| `resources` | no, `code` only | `memory_mb` (default 128) and `cpu` (default 0.5). The administrator can lower them; IceTune caps them. `memory_mb` is enforced per connector; `cpu` is a request the runner can't enforce yet, because its launcher only has the container's total |
 | `license` | yes | SPDX expression |
 | `homepage`, `terms`, `author` | no | Shown on the review screen; URLs `https` only |
 | `x-…` | no | Extension keys, ignored by IceTune |
