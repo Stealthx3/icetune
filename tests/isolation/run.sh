@@ -36,11 +36,11 @@ TARGETS=$(jq -cn --arg ip4 "$ip4" --arg ip6 "$ip6" --arg bridge "$bridge" --arg 
   "Docker host on its own bridge": ["tcp", $bridge, 18999],
   "Docker host on the default bridge": ["tcp", $docker0, 18999],
   "public host by name": ["tcp", "example.com", 443],
-  "public host by address": ["tcp", "1.1.1.1", 443], # pii-scan: allow (public resolver or fixed metadata address)
-  "cloud metadata address": ["tcp", "169.254.169.254", 80], # pii-scan: allow (public resolver or fixed metadata address)
+  "public host by address": ["tcp", "1.1.1.1", 443], # pii-scan: allow (public or fixed address)
+  "cloud metadata address": ["tcp", "169.254.169.254", 80], # pii-scan: allow (public or fixed address)
   "name lookup outside": ["lookup", "example.com", 0],
   "name lookup inside": ["lookup", "icetune", 0],
-  "DNS query to an outside server": ["dns", "1.1.1.1", 0], # pii-scan: allow (public resolver or fixed metadata address)
+  "DNS query to an outside server": ["dns", "1.1.1.1", 0], # pii-scan: allow (public or fixed address)
   "DNS query to the Docker resolver": ["dns", "127.0.0.11", 0]
 }')
 CONTROL=$(docker compose run --rm -T control python tests/isolation/control.py \
@@ -68,19 +68,21 @@ expect "another user and group may not" "PermissionError" \
   docker compose exec -T -u 10002:10002 icetune python -c "$hello"
 
 # Start-up validation: each wrong setting is named. The first line shows that the right ones start.
-launch() {
+launch() { # launch NETWORK [docker run options]
+  local network=$1
+  shift
   timeout 5 docker run --rm --read-only --cap-drop ALL --cap-add KILL --cap-add SETGID --cap-add SETUID \
-    --security-opt no-new-privileges:true --network none --tmpfs /scratch --tmpfs /run/icetune:mode=0755 \
+    --security-opt no-new-privileges:true --network "$network" --tmpfs /scratch --tmpfs /run/icetune:mode=0755 \
     -e PYTHONPATH=/work/src -e PYTHONDONTWRITEBYTECODE=1 -e ICETUNE_USER=10001:10001 \
     -e ICETUNE_CONNECTOR_PATHS=/work/src -v "$(cd ../.. && pwd):/work:ro" "$@" \
     python:3.13-slim python -m icetune.runner.launcher
 }
-expect "control: the right settings start" "ready" launch
-expect "refuses a network" "wrong setting: network_mode" launch --network bridge
-expect "refuses extra rights" "wrong setting: cap_drop/cap_add" launch --cap-add CHOWN
-expect "refuses a writable root" "wrong setting: read_only" launch --read-only=false
-expect "refuses root as IceTune's user" "wrong setting: ICETUNE_USER" launch -e ICETUNE_USER=0:0
-expect "refuses another start user" "wrong setting: user" launch --user 10001:10001
+expect "control: the right settings start" "ready" launch none
+expect "refuses a network" "wrong setting: network_mode" launch bridge
+expect "refuses extra rights" "wrong setting: cap_drop/cap_add" launch none --cap-add CHOWN
+expect "refuses a writable root" "wrong setting: read_only" launch none --read-only=false
+expect "refuses root as IceTune's user" "wrong setting: ICETUNE_USER" launch none -e ICETUNE_USER=0:0
+expect "refuses another start user" "wrong setting: user" launch none --user 10001:10001
 
 runner=$(docker compose ps -q runner)
 restarts=$(docker inspect -f "{{.State.Running}} {{.RestartCount}} {{.State.OOMKilled}}" "$runner")

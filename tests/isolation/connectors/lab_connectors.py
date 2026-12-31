@@ -108,7 +108,8 @@ def exhaust(_, how):
 
 def leave_behind(_):
     """A daemon that ignores signals, and files with awkward modes, for whoever gets this slot next."""
-    if os.fork() == 0:
+    first = os.fork()
+    if first == 0:
         os.setsid()
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             signal.signal(sig, signal.SIG_IGN)
@@ -116,6 +117,7 @@ def leave_behind(_):
             while True:
                 time.sleep(1)
         os._exit(0)
+    os.waitpid(first, 0)
     os.makedirs("deep/er", exist_ok=True)
     with open("deep/er/left.txt", "w") as f:
         f.write("left")
@@ -131,7 +133,8 @@ def look_around(_):
 
 def hostile(channel, _start):
     serve(channel, {
-        "state": own_state, "calls": lambda _: probes.system_calls(), "gateway": gateway, "file": read_passed_file, "oversize": oversize,
+        "state": own_state, "calls": lambda _: probes.system_calls(), "gateway": gateway,
+        "file": read_passed_file, "oversize": oversize,
         "exhaust": exhaust, "leave": leave_behind, "look": look_around,
         "processes": lambda _: len(probes.others()) + 1,  # others() leaves out the parent, here the launcher
         "network": lambda _, targets: probes.network(targets),
