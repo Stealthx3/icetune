@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Spike: IceTune and a connector runner from the same image, the runner on an internal network with no route out.
+# Spike: IceTune and a connector runner from the same image. The runner is only on `connectors`, an internal network
+# with no route out; IceTune is also on `egress`, the ordinary network its gateway uses. Secrets here are dummies.
 name: icetune-spike
 x-hardened: &hardened
   image: python:3.13-slim
@@ -10,7 +11,7 @@ x-hardened: &hardened
   security_opt: ["no-new-privileges:true"]
   working_dir: /spike
   volumes: ["./:/spike:ro"]
-  environment:
+  environment: &env
     PYTHONDONTWRITEBYTECODE: "1"
     CALLS: "${CALLS:-5000}"
     STREAM_MB: "${STREAM_MB:-512}"
@@ -25,10 +26,15 @@ services:
 
   icetune:
     <<: *hardened
-    command: ["sleep", "infinity"]
-    networks: [connectors]
+    tmpfs: ["/tmp:size=16m", "/data:size=4m,uid=65534"]
+    environment:
+      <<: *env
+      ICETUNE_SPIKE_SECRET: "dummy-not-a-secret"
+    command: ["python", "icetune_stub.py"]
+    networks: [connectors, egress]
     cpus: 2.0
 
 networks:
   connectors:
     internal: true
+  egress: {}

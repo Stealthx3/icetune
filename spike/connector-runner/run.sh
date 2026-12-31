@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Run the spike in the lab guest: three placements, REPEATS runs each, then the isolation check. Writes results.jsonl.
+# Run the spike in the lab guest (never on the host). Writes results.jsonl:
+#   1. speed: three placements, REPEATS runs each (bench.py);
+#   2. isolation: a hostile connector (probe.py) in each placement;
+#   3. the extra hop alone: a TCP round trip IceTune -> runner, against a round trip to the outside.
 set -euo pipefail
 cd "$(dirname "$0")"
 REPEATS="${REPEATS:-3}"
@@ -12,9 +15,19 @@ for i in $(seq "$REPEATS"); do
     docker compose exec -T icetune python bench.py $mode | tee -a results.jsonl
   done
 done
-# The runner must have no route out: an outside name must not resolve or connect from it.
-if docker compose exec -T runner python -c 'import socket; socket.create_connection(("example.com", 80), 3)' 2>/dev/null; then
-  echo '{"isolation":"FAIL: the runner reached the outside"}' | tee -a results.jsonl; exit 1
-fi
-echo '{"isolation":"ok: the runner has no route out"}' | tee -a results.jsonl
-docker compose exec -T runner sh -c 'touch /spike/x 2>/dev/null && echo rw || echo "read-only root and code volume: ok"'
+# Isolation. In-process: the probe runs inside IceTune's own process environment. Child: a separate process in
+# IceTune's container started with an empty environment (the best a same-container launcher can do without
+# privileges). Runner: the connector-runner container.
+docker compose exec -T icetune python probe.py inproc localhost | tee -a results.jsonl
+docker compose exec -T icetune env -i /usr/local/bin/python probe.py child localhost | tee -a results.jsonl
+docker compose exec -T runner python probe.py runner icetune | tee -a results.jsonl
+# The hop: TCP connect + one small round trip, median of 200, to the runner and to an outside host.
+docker compose exec -T icetune python - <<'PY' | tee -a results.jsonl
+import json, socket, statistics, time
+def rtt(host, port, n=200):
+    out = []
+    for _ in range(n):
+        t = time.perf_counter(); socket.create_connection((host, port), 5).close(); out.append(time.perf_counter() - t)
+    return round(statistics.median(out) * 1e6, 1)
+print(json.dumps({"hop_connect_us": {"runner": rtt("runner", 7700), "outside": rtt("example.com", 80, 20)}}))
+PY
