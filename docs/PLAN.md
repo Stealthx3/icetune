@@ -7,7 +7,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 
 ## P0 Repository
 - [x] Local repository: GPL-3.0, public identity repo-locally, standards vendored, devkit 1.3.2 pinned
-- [ ] `Stealthx3/icetune` on GitHub (owner) and CI there
+- [x] `Stealthx3/icetune` on GitHub (owner, 31 Dec)
+- [ ] CI there (PII scan, lint, tests, contract checks; container build with F1)
 
 ## F1 Skeleton and contract
 - [ ] Spike: do built-in code connectors run in the connector runner or in the IceTune container? (DECISIONS)

@@ -21,3 +21,10 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   `docs/handoff/CLAUDE.md.proposal` for the owner — _why:_ the brief says not to write CLAUDE.md, only propose it
 - **2026-12-31** · action · Creating `Stealthx3/icetune` on GitHub is the owner's; asked through the coordinating
   session — _why:_ owner-only step
+- **2026-12-31** · action · **owner** · `Stealthx3/icetune` created on GitHub, public ("Create both", relayed by the
+  coordinating session); reviewed `main` pushed by the coordinating session — _why:_ owner-only step
+- **2026-12-31** · decision · session (owner may veto) · CI: PII scan of the tree and history (devkit installed from
+  its release with a checked SHA-256), ruff, pytest, and the contract checks (manifest schema, its examples and
+  refused examples, the OpenAPI description) when those files exist; actions pinned by full SHA, read-only token,
+  no persisted credentials. Container build and smoke run join with the image in F1 — _why:_ coordinator's CI request;
+  CI is an allowed place to build and test (F1 brief)
