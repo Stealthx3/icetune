@@ -1,0 +1,66 @@
+# IceTune: plan
+
+From the suite's IceTune Development Plan (component page, 28 Nov 2026), Foundation section. Readiness gates decide
+when each milestone starts; there are no dates. The platform gate after F4 needs all four exit checks to pass on the
+reference sources (the fixture provider and admin playlists), and marks the 0.1 alpha. Sources by difficulty (1.0,
+2.0, 3.0) and IceTune-Jellyfin follow after the gate and get their own sections then.
+
+## P0 Repository
+- [x] Local repository: GPL-3.0, public identity repo-locally, standards vendored, devkit 1.3.2 pinned
+- [ ] `Stealthx3/icetune` on GitHub (owner) and CI there
+
+## F1 Skeleton and contract
+- [ ] Spike: do built-in code connectors run in the connector runner or in the IceTune container? (DECISIONS)
+- [ ] IceTune Docker image: Python, read-only root filesystem
+- [ ] Client API, OpenAPI, versioned in the URL (`/api/v1`): search, resolve, import, metadata, segments, downloads and
+      recordings; the source format on every stream
+- [ ] A token per client
+- [ ] Connector runtime, manifest format and SDK, with capability flags (search, browse, resolve, live, download,
+      import)
+- [ ] Fixture provider as the first connector (local test files with known tags)
+- [ ] Test player and minimal admin panel
+- [ ] CI that builds the image; test builds to the IceSuite test repository, release images to GitHub Container
+      Registry (needs the GitHub repository)
+- [ ] Exit check: the container starts from its image, and the test player connects with its token and lists fixture
+      items
+
+## F2 Library and playback
+- [ ] Canonical item schema (ISRC and MBID clusters, per-connector mappings)
+- [ ] Per-user library manifest with a change feed clients sync from
+- [ ] Tokened stream endpoint: reports the source format, accepts a requested output format
+- [ ] Play-time source selection with runtime fallback to the next source
+- [ ] Radio tuner: M3U and XMLTV radio lists in, one shared upstream connection per station, one M3U playlist out with
+      a built-in XMLTV guide
+- [ ] Admin M3U, PLS and XSPF playlists as the first real source
+- [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media
+      player; a failing source falls back to the next
+
+## F3 Identity, metadata and limits
+- [ ] Matching ladder (ISRC, MBID, AcoustID, fuzzy)
+- [ ] MusicBrainz, Cover Art Archive and LRCLIB clients
+- [ ] Chromaprint fingerprinting, including rolling identification of live radio, with a metadata lookup after each
+      match
+- [ ] Background enrichment queue; review queue with merge and split
+- [ ] Egress gateway for every connector request: declared hosts, per-connector token buckets, request coalescing,
+      Retry-After, exponential backoff with jitter, circuit breakers
+- [ ] Metadata caches tiered by volatility (no audio)
+- [ ] Playlist-file import (M3U, XSPF, CSV exports)
+- [ ] Exit check: fixture tracks gain MBIDs, art and lyrics with no lookups on the playback path; an imported playlist
+      file resolves and its match rate is recorded
+
+## F4 Users, downloads and segments
+- [ ] Per-user credential vault and connector permissions
+- [ ] Admin connector order with per-user override
+- [ ] Download and recording jobs: flags, licence and caps checked, tags written in transit, format conversion in
+      memory, confirmed saves recorded in a per-client holdings list
+- [ ] Segment storage and API
+- [ ] Wanted list with purchase links
+- [ ] Health and quota status
+- [ ] Full admin panel: users, Connectors page with settings forms generated from each manifest, health, match review
+- [ ] Exit check: a download job relays a tagged file, resumes after an interruption where the source allows, leaves
+      nothing on IceTune's disk, converts FLAC to Opus with tags intact, and counts against the source's cap only once
+      the client confirms the save; a test ad segment is returned with its item; a second user sees only the
+      connectors they're allowed
+
+## Platform gate (owner)
+- [ ] All four exit checks pass on the reference sources: the 0.1 alpha

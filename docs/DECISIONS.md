@@ -1,0 +1,23 @@
+# Decision & action log
+
+Decisions and actions on this project, oldest first. Owner decisions are marked **owner**; everything else is a
+reversible choice made on a recommendation (owner's rule of 16 Dec 2026: no approval questions), with the owner's veto
+open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log <kind> "<text>" --why "<reason>"`.
+
+- **2026-11-28** · decision · **owner** · The suite plan's IceTune decisions hold as written (component page,
+  "Decided"): own Python service in Docker, connectors for every source, code connectors isolated in a connector
+  runner behind an egress gateway, GPL-3.0, repositories `icetune` and `icetune-jellyfin`, images on GitHub Container
+  Registry, client API versioned in the URL, Jellyfin 12.x only — _why:_ IceTune Development Plan, 28 Nov 2026
+- **2026-12-30** · decision · **owner** · Start F1 now: its one dependency, the brand kit, is done — _why:_ "Start
+  phases that are scheduled for later if they already have their dependencies completed" (relayed by the coordinating
+  session)
+- **2026-12-31** · action · Repository created locally on `p0/repository`: GPL-3.0, public identity repo-locally,
+  devkit 1.3.2 pinned (the current release), standards vendored from the masters (PII Redaction v1.2, Repo Structure
+  v1.1, Token Usage v1.4, VM Lab v1.6), devkit shims for the lab and the PII scan — _why:_ F1 brief, step 1
+- **2026-12-31** · decision · session (owner may veto) · Builds, tests and containers run only in the lab guest
+  `lab-icetune-main` (or in CI once the GitHub repository exists), never on the host; the guest starts only after the
+  coordinating session gives it the lab's shared slot — _why:_ F1 brief's rules and the coordinator's lab queue
+- **2026-12-31** · decision · session (owner may veto) · No CLAUDE.md in the repository yet; a proposal is in
+  `docs/handoff/CLAUDE.md.proposal` for the owner — _why:_ the brief says not to write CLAUDE.md, only propose it
+- **2026-12-31** · action · Creating `Stealthx3/icetune` on GitHub is the owner's; asked through the coordinating
+  session — _why:_ owner-only step
