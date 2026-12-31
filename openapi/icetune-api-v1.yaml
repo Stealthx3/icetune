@@ -1,0 +1,670 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# IceTune client API v1: proposal for review (31 Dec 2026). No code is built against it until it is accepted.
+openapi: 3.1.1
+info:
+  title: IceTune client API
+  version: 1.0.0-draft.1
+  summary: One API for every IceTune client: search, browse, resolve, metadata, segments, imports, downloads and recordings.
+  description: |
+    Every client (IceTune-Jellyfin first) gets its own token from the administrator and sends it as
+    `Authorization: Bearer <token>`. Item ids are opaque strings; clients store them but never parse them.
+    Every stream reports its source format. Operations that a milestone hasn't built yet answer 501 with a
+    problem document, and `GET /version` lists the features that work.
+  license:
+    name: GPL-3.0-or-later
+    identifier: GPL-3.0-or-later
+servers:
+  - url: http://icetune.example.test:8740
+    description: Placeholder. The administrator chooses the address; by default IceTune listens on 127.0.0.1 only.
+security:
+  - clientToken: []
+tags:
+  - name: service
+    description: Health and version, at the root so that IceSuite's Jellyfin companion link can check them
+  - name: catalogue
+  - name: playback
+  - name: jobs
+    description: Imports, downloads and recordings
+
+paths:
+  /health:
+    get:
+      tags: [service]
+      operationId: getHealth
+      summary: Ready check
+      description: Answers 200 when IceTune is ready to serve, 503 while it starts or when a required part has failed. Needs no token; a token sent anyway is ignored.
+      security: [{}, {clientToken: []}]
+      responses:
+        "200":
+          description: Ready
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+        "503":
+          description: Not ready
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+  /version:
+    get:
+      tags: [service]
+      operationId: getVersion
+      summary: Versions and working features
+      responses:
+        "200":
+          description: Versions
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Version"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+
+  /api/v1/me:
+    get:
+      tags: [service]
+      operationId: getMe
+      summary: The calling client
+      responses:
+        "200":
+          description: This client's name and scopes
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Client"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+
+  /api/v1/connectors:
+    get:
+      tags: [catalogue]
+      operationId: listConnectors
+      summary: Connectors this client may use
+      responses:
+        "200":
+          description: Connectors, in the administrator's order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connectors]
+                properties:
+                  connectors:
+                    type: array
+                    items: {$ref: "#/components/schemas/Connector"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+
+  /api/v1/search:
+    get:
+      tags: [catalogue]
+      operationId: search
+      summary: Search every connector this client may use
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 200}}
+        - name: kind
+          in: query
+          description: Item kinds to return; all when left out.
+          style: form
+          explode: false
+          schema: {type: array, items: {$ref: "#/components/schemas/ItemKind"}}
+        - {name: connector, in: query, description: Limit to one connector id, schema: {type: string}}
+        - {$ref: "#/components/parameters/Limit"}
+        - {$ref: "#/components/parameters/Cursor"}
+      responses:
+        "200": {$ref: "#/components/responses/ItemPage"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+
+  /api/v1/browse:
+    get:
+      tags: [catalogue]
+      operationId: browse
+      summary: Browse the top level of every connector, or the children of one item
+      parameters:
+        - {name: parent, in: query, description: An item id to list the children of; the connectors' top levels when left out, schema: {type: string}}
+        - {$ref: "#/components/parameters/Limit"}
+        - {$ref: "#/components/parameters/Cursor"}
+      responses:
+        "200": {$ref: "#/components/responses/ItemPage"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /api/v1/items/{id}:
+    parameters: [{$ref: "#/components/parameters/ItemId"}]
+    get:
+      tags: [catalogue]
+      operationId: getItem
+      summary: One item
+      responses:
+        "200":
+          description: The item
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Item"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /api/v1/items/{id}/metadata:
+    parameters: [{$ref: "#/components/parameters/ItemId"}]
+    get:
+      tags: [catalogue]
+      operationId: getMetadata
+      summary: Tags, identifiers, art and lyrics for an item
+      description: Served from IceTune's caches; never triggers a lookup on this request (enrichment runs in the background, F3).
+      responses:
+        "200":
+          description: Metadata as far as it is known
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Metadata"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /api/v1/items/{id}/segments:
+    parameters: [{$ref: "#/components/parameters/ItemId"}]
+    get:
+      tags: [catalogue]
+      operationId: getSegments
+      summary: Marked segments of an item (ads, intros, silence)
+      responses:
+        "200":
+          description: Segments, in time order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [segments]
+                properties:
+                  segments:
+                    type: array
+                    items: {$ref: "#/components/schemas/Segment"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "501": {$ref: "#/components/responses/NotImplemented"}
+
+  /api/v1/items/{id}/resolve:
+    parameters: [{$ref: "#/components/parameters/ItemId"}]
+    post:
+      tags: [playback]
+      operationId: resolve
+      summary: Get a playable stream for an item
+      description: |
+        Returns a short-lived stream URL on IceTune, so a media player can open it without sending a header, and the
+        source's format. The stream URL carries an opaque single-use capability, not the client's token.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ResolveRequest"}
+      responses:
+        "200":
+          description: A stream
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Stream"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Problem"}
+        "429": {$ref: "#/components/responses/TooManyRequests"}
+        "502": {$ref: "#/components/responses/Problem"}
+
+  /api/v1/streams/{stream}:
+    get:
+      tags: [playback]
+      operationId: openStream
+      summary: The audio of a resolved stream
+      description: Opened by the media player from the URL `resolve` returned; needs no Authorization header. Supports HTTP range requests where the source does.
+      security: [{}]
+      parameters:
+        - {name: stream, in: path, required: true, schema: {type: string, minLength: 22}}
+        - {name: Range, in: header, required: false, schema: {type: string}}
+      responses:
+        "200": {$ref: "#/components/responses/Audio"}
+        "206": {$ref: "#/components/responses/Audio"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "410":
+          description: The stream URL has expired; resolve again.
+          content:
+            application/problem+json:
+              schema: {$ref: "#/components/schemas/Problem"}
+
+  /api/v1/imports:
+    post:
+      tags: [jobs]
+      operationId: createImport
+      summary: Import a playlist file (M3U, XSPF or CSV export)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, contentMediaType: application/octet-stream}
+                name: {type: string, maxLength: 200}
+      responses:
+        "202": {$ref: "#/components/responses/JobAccepted"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "413": {$ref: "#/components/responses/Problem"}
+        "501": {$ref: "#/components/responses/NotImplemented"}
+  /api/v1/imports/{job}:
+    parameters: [{$ref: "#/components/parameters/JobId"}]
+    get:
+      tags: [jobs]
+      operationId: getImport
+      summary: An import's progress and match rate
+      responses:
+        "200":
+          description: The import
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ImportJob"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /api/v1/downloads:
+    post:
+      tags: [jobs]
+      operationId: createDownload
+      summary: Start a download job for an item the client wants to keep
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/DownloadRequest"}
+      responses:
+        "202": {$ref: "#/components/responses/JobAccepted"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "501": {$ref: "#/components/responses/NotImplemented"}
+  /api/v1/downloads/{job}:
+    parameters: [{$ref: "#/components/parameters/JobId"}]
+    get:
+      tags: [jobs]
+      operationId: getDownload
+      summary: A download job
+      responses:
+        "200":
+          description: The job
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TransferJob"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    delete:
+      tags: [jobs]
+      operationId: cancelDownload
+      summary: Cancel a download job
+      responses:
+        "204": {description: Cancelled}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/v1/downloads/{job}/file:
+    parameters: [{$ref: "#/components/parameters/JobId"}]
+    get:
+      tags: [jobs]
+      operationId: getDownloadFile
+      summary: The tagged file, relayed as it is produced; nothing is kept on IceTune's disk
+      parameters:
+        - {name: Range, in: header, required: false, schema: {type: string}}
+      responses:
+        "200": {$ref: "#/components/responses/Audio"}
+        "206": {$ref: "#/components/responses/Audio"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/v1/downloads/{job}/confirm:
+    parameters: [{$ref: "#/components/parameters/JobId"}]
+    post:
+      tags: [jobs]
+      operationId: confirmDownload
+      summary: Confirm the file was saved; only then does it count against the source's cap
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SaveConfirmation"}
+      responses:
+        "204": {description: Recorded in this client's holdings list}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Problem"}
+
+  /api/v1/recordings:
+    post:
+      tags: [jobs]
+      operationId: createRecording
+      summary: Record a live station now, or announce a recording that starts later
+      description: Clients keep their own schedules; an announced recording lets IceTune start identifying the station's songs in time.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RecordingRequest"}
+      responses:
+        "202": {$ref: "#/components/responses/JobAccepted"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "501": {$ref: "#/components/responses/NotImplemented"}
+  /api/v1/recordings/{job}:
+    parameters: [{$ref: "#/components/parameters/JobId"}]
+    get:
+      tags: [jobs]
+      operationId: getRecording
+      summary: A recording job
+      responses:
+        "200":
+          description: The job
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TransferJob"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    delete:
+      tags: [jobs]
+      operationId: cancelRecording
+      summary: Stop or cancel a recording
+      responses:
+        "204": {description: Stopped}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/v1/recordings/{job}/file:
+    parameters: [{$ref: "#/components/parameters/JobId"}]
+    get:
+      tags: [jobs]
+      operationId: getRecordingFile
+      summary: The recorded audio, relayed live; nothing is kept on IceTune's disk
+      responses:
+        "200": {$ref: "#/components/responses/Audio"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/v1/recordings/{job}/confirm:
+    parameters: [{$ref: "#/components/parameters/JobId"}]
+    post:
+      tags: [jobs]
+      operationId: confirmRecording
+      summary: Confirm the recording was saved
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SaveConfirmation"}
+      responses:
+        "204": {description: Recorded in this client's holdings list}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+components:
+  securitySchemes:
+    clientToken:
+      type: http
+      scheme: bearer
+      description: A per-client token the administrator creates on the admin panel. Shown once; IceTune stores only a hash.
+
+  parameters:
+    ItemId:
+      name: id
+      in: path
+      required: true
+      description: Opaque item id. URL-encode it; never parse it.
+      schema: {type: string, minLength: 1, maxLength: 512}
+    JobId:
+      name: job
+      in: path
+      required: true
+      schema: {type: string, minLength: 1, maxLength: 64}
+    Limit:
+      name: limit
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+    Cursor:
+      name: cursor
+      in: query
+      description: The `next` value of the previous page.
+      schema: {type: string}
+
+  responses:
+    ItemPage:
+      description: A page of items
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ItemPage"}
+    Audio:
+      description: Audio bytes in the format the headers name
+      headers:
+        Content-Type: {schema: {type: string}, description: "The stream's media type, such as audio/flac"}
+        X-IceTune-Source-Format: {schema: {type: string}, description: "The source's format before any conversion, as codec/container/bitrate, such as flac/flac/1411"}
+        Accept-Ranges: {schema: {type: string}}
+      content:
+        audio/*:
+          schema: {type: string, contentMediaType: application/octet-stream}
+    JobAccepted:
+      description: The job was created
+      headers:
+        Location: {schema: {type: string}, description: The job's URL}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/JobRef"}
+    Problem:
+      description: The request can't be served; the problem document says why
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    Unauthorized:
+      description: No token, or a token that is unknown or revoked
+      headers:
+        WWW-Authenticate: {schema: {type: string}}
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NotFound:
+      description: No such item, job or stream for this client
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    NotImplemented:
+      description: Declared in v1 but not built in this IceTune version; see the features in GET /version
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+    TooManyRequests:
+      description: This client, or the source behind the item, is over its limit
+      headers:
+        Retry-After: {schema: {type: integer}, description: Seconds to wait}
+      content:
+        application/problem+json:
+          schema: {$ref: "#/components/schemas/Problem"}
+
+  schemas:
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: {enum: [ok, starting, degraded, failed]}
+        checks:
+          description: One entry per part (API, connector runner, each enabled connector, gateway).
+          type: object
+          additionalProperties: {enum: [ok, starting, degraded, failed]}
+    Version:
+      type: object
+      required: [version, api, connector_api, features]
+      properties:
+        version: {type: string, description: "IceTune's version, X.Y.Z (the IceSuite companion contract)"}
+        api: {type: string, description: This API's version (SemVer)}
+        connector_api: {type: string, description: The connector API version this IceTune serves, MAJOR.MINOR}
+        features:
+          description: Operations that work in this version; others answer 501.
+          type: array
+          items: {enum: [search, browse, resolve, metadata, segments, imports, downloads, recordings]}
+    Client:
+      type: object
+      required: [id, name, scopes]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        scopes:
+          type: array
+          items: {enum: [catalogue, stream, download, record, import]}
+    Connector:
+      type: object
+      required: [id, name, version, capabilities, content, status]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        version: {type: string}
+        capabilities:
+          type: array
+          items: {enum: [search, browse, resolve, live, download, import]}
+        content:
+          type: array
+          items: {$ref: "#/components/schemas/ItemKind"}
+        status: {enum: [ok, starting, degraded, failed, disabled]}
+    ItemKind:
+      enum: [track, album, artist, playlist, station, podcast, episode, folder]
+    Item:
+      type: object
+      required: [id, kind, title, connector]
+      properties:
+        id: {type: string}
+        kind: {$ref: "#/components/schemas/ItemKind"}
+        title: {type: string}
+        subtitle: {type: string, description: "Artist, show or station tagline, for list rows"}
+        connector: {type: string, description: The connector id that supplied this item}
+        duration: {type: [number, "null"], description: Seconds; null for live items}
+        live: {type: boolean, default: false}
+        playable: {type: boolean, description: Whether resolve can be called on it}
+        browsable: {type: boolean, description: Whether it has children to browse}
+        art: {type: string, format: uri-reference, description: An image URL on IceTune}
+        format: {$ref: "#/components/schemas/AudioFormat"}
+    ItemPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/Item"}
+        next: {type: [string, "null"], description: Cursor for the next page; null on the last one}
+    AudioFormat:
+      description: A source's or stream's audio format, as far as it is known.
+      type: object
+      required: [codec]
+      properties:
+        codec: {enum: [flac, opus, vorbis, mp3, aac, alac, pcm, other]}
+        container: {type: string, description: "Such as flac, ogg, mp4, mpeg, adts, wav"}
+        bitrate: {type: integer, description: kbit/s}
+        sample_rate: {type: integer, description: Hz}
+        bit_depth: {type: integer}
+        channels: {type: integer}
+        lossless: {type: boolean}
+    ResolveRequest:
+      type: object
+      properties:
+        format:
+          description: An output format the client wants; the source's own format when left out. Conversion arrives in F2 and F4.
+          enum: [original, flac, opus, mp3, aac]
+          default: original
+        connector:
+          description: Prefer this connector's source; IceTune's order otherwise. Runtime fallback arrives in F2.
+          type: string
+    Stream:
+      type: object
+      required: [url, source_format, format, live, expires_at]
+      properties:
+        url: {type: string, format: uri-reference, description: "IceTune's /api/v1/streams/{stream} URL"}
+        source_format: {$ref: "#/components/schemas/AudioFormat"}
+        format: {$ref: "#/components/schemas/AudioFormat"}
+        live: {type: boolean}
+        duration: {type: [number, "null"]}
+        connector: {type: string, description: The connector that serves this stream}
+        expires_at: {type: string, format: date-time, description: When the URL stops opening; an open stream continues}
+    Metadata:
+      type: object
+      properties:
+        title: {type: string}
+        artists: {type: array, items: {type: string}}
+        album: {type: string}
+        album_artist: {type: string}
+        track_number: {type: integer}
+        disc_number: {type: integer}
+        year: {type: integer}
+        genres: {type: array, items: {type: string}}
+        isrc: {type: string}
+        mbid: {type: object, additionalProperties: {type: string}, description: "MusicBrainz ids by entity: recording, release, artist"}
+        art: {type: array, items: {type: object, required: [url], properties: {url: {type: string, format: uri-reference}, kind: {enum: [front, back, artist, station]}}}}
+        lyrics:
+          type: object
+          properties:
+            plain: {type: string}
+            synced: {type: string, description: LRC}
+        sources: {type: object, additionalProperties: {type: string}, description: "Where each field came from: connector, tags, musicbrainz, lrclib"}
+    Segment:
+      type: object
+      required: [start, end, type]
+      properties:
+        start: {type: number, description: Seconds from the start}
+        end: {type: number}
+        type: {enum: [ad, intro, outro, silence, talk]}
+        source: {type: string, description: What marked it}
+    DownloadRequest:
+      type: object
+      required: [item]
+      properties:
+        item: {type: string}
+        format: {enum: [original, flac, opus, mp3, aac], default: original}
+    RecordingRequest:
+      type: object
+      required: [item]
+      properties:
+        item: {type: string, description: A live station's item id}
+        start: {type: string, format: date-time, description: Now when left out}
+        duration: {type: integer, minimum: 1, maximum: 86400, description: Seconds}
+        format: {enum: [original, flac, opus, mp3, aac], default: original}
+    SaveConfirmation:
+      type: object
+      required: [bytes, sha256]
+      properties:
+        bytes: {type: integer, minimum: 0}
+        sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+    JobRef:
+      type: object
+      required: [id, url, state]
+      properties:
+        id: {type: string}
+        url: {type: string, format: uri-reference}
+        state: {$ref: "#/components/schemas/JobState"}
+    JobState:
+      enum: [queued, running, ready, done, failed, cancelled]
+    ImportJob:
+      type: object
+      required: [id, state]
+      properties:
+        id: {type: string}
+        state: {$ref: "#/components/schemas/JobState"}
+        entries: {type: integer}
+        matched: {type: integer}
+        match_rate: {type: number, minimum: 0, maximum: 1}
+        playlist: {type: string, description: The resulting playlist's item id}
+        error: {$ref: "#/components/schemas/Problem"}
+    TransferJob:
+      type: object
+      required: [id, state, item]
+      properties:
+        id: {type: string}
+        state: {$ref: "#/components/schemas/JobState"}
+        item: {type: string}
+        source_format: {$ref: "#/components/schemas/AudioFormat"}
+        format: {$ref: "#/components/schemas/AudioFormat"}
+        bytes: {type: integer, description: Bytes produced so far}
+        resumable: {type: boolean, description: Whether the source allows resuming after an interruption}
+        file: {type: string, format: uri-reference}
+        confirmed: {type: boolean}
+        error: {$ref: "#/components/schemas/Problem"}
+    Problem:
+      description: RFC 9457 problem details.
+      type: object
+      properties:
+        type: {type: string, format: uri-reference}
+        title: {type: string}
+        status: {type: integer}
+        detail: {type: string}
+        instance: {type: string}
+        connector: {type: string, description: The connector involved, when one is}
