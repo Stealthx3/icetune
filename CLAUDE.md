@@ -9,7 +9,7 @@ client API (`/api/v1`) and connectors for every source. Its first client, IceTun
 - One session per repository; branch, then commit; send the coordinating session the branch and range (or the PR once
   `Stealthx3/icetune` exists). Never push to `main`; no tags, releases or published images.
 - Owner-only steps go to the suite's sitting queue. Reversible choices go ahead and are logged in `docs/DECISIONS.md`.
-- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Commits end with `Co-Authored-By: Claude Code <noreply@anthropic.com>`.
 - No accounts, keys or paid services until the plan calls for them; never handle credentials.
 
 ## Standards (vendored in `docs/standards/`)
