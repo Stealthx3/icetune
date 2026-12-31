@@ -19,6 +19,8 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   coordinating session gives it the lab's shared slot — _why:_ F1 brief's rules and the coordinator's lab queue
 - **2026-12-31** · decision · session (owner may veto) · No CLAUDE.md in the repository yet; a proposal is in
   `docs/handoff/CLAUDE.md.proposal` for the owner — _why:_ the brief says not to write CLAUDE.md, only propose it
+- **2026-12-31** · decision · **owner** · CLAUDE.md approved and in force (icetune#5, relayed by the coordinating
+  session); this closes the entry above, and the proposal file is removed — _why:_ owner's approval, 31 Dec 2026
 - **2026-12-31** · action · Creating `Stealthx3/icetune` on GitHub is the owner's; asked through the coordinating
   session — _why:_ owner-only step
 - **2026-12-31** · action · **owner** · `Stealthx3/icetune` created on GitHub, public ("Create both", relayed by the
