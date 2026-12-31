@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The connector-runner spike on a GitHub runner (Docker available): speed, isolation and the bare hop, then the
+# README's decision rule applied by evaluate.py. Runs on pull requests that touch the spike, and by hand once merged.
+name: spike-connector-runner
+
+on:
+  pull_request:
+    paths: ["spike/connector-runner/**", ".github/workflows/spike-connector-runner.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  spike:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the spike
+        run: |
+          docker --version
+          docker compose version
+          REPEATS=3 bash spike/connector-runner/run.sh
+      - name: Apply the decision rule
+        run: python3 spike/connector-runner/evaluate.py spike/connector-runner/results.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spike-connector-runner-results
+          path: spike/connector-runner/results.jsonl
+          retention-days: 30

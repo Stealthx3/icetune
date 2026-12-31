@@ -34,8 +34,12 @@ def summary(mode, lat, secs, rss=None):
 def bench_inproc():
     lat = []
     for i in range(CALLS):
-        t = time.perf_counter(); json.dumps(connector.resolve(str(i))); lat.append(time.perf_counter() - t)
-    t = time.perf_counter(); n = sum(len(c) for c in connector.stream("x", TOTAL)); secs = time.perf_counter() - t
+        t = time.perf_counter()
+        json.dumps(connector.resolve(str(i)))
+        lat.append(time.perf_counter() - t)
+    t = time.perf_counter()
+    n = sum(len(c) for c in connector.stream("x", TOTAL))
+    secs = time.perf_counter() - t
     assert n == TOTAL
     return summary("inproc", lat, secs)
 
@@ -47,14 +51,20 @@ def bench_stdio():
     w, r = p.stdin, p.stdout
 
     def call(msg):
-        w.write(jframe(msg)); w.flush()
+        w.write(jframe(msg))
+        w.flush()
         return read_frame_sync(r)
 
     lat = []
     for i in range(CALLS):
-        t = time.perf_counter(); call({"op": "resolve", "id": str(i)}); lat.append(time.perf_counter() - t)
+        t = time.perf_counter()
+        call({"op": "resolve", "id": str(i)})
+        lat.append(time.perf_counter() - t)
     rss = json.loads(call({"op": "rss"})[1])["ok"]
-    t = time.perf_counter(); w.write(jframe({"op": "stream", "id": "x", "bytes": TOTAL})); w.flush(); n = 0
+    t = time.perf_counter()
+    w.write(jframe({"op": "stream", "id": "x", "bytes": TOTAL}))
+    w.flush()
+    n = 0
     while True:
         kind, data = read_frame_sync(r)
         if kind == b"E":
@@ -62,28 +72,35 @@ def bench_stdio():
         n += len(data)
     secs = time.perf_counter() - t
     assert n == TOTAL
-    w.close(); p.wait()
+    w.close()
+    p.wait()
     return summary("stdio", lat, secs, rss)
 
 
 async def bench_tcp(host, port):
     for _ in range(60):
         try:
-            reader, writer = await asyncio.open_connection(host, port); break
+            reader, writer = await asyncio.open_connection(host, port)
+            break
         except OSError:
             await asyncio.sleep(0.5)
     else:
         raise SystemExit(f"runner not reachable at {host}:{port}")
 
     async def call(msg):
-        writer.write(jframe(msg)); await writer.drain()
+        writer.write(jframe(msg))
+        await writer.drain()
         return await read_frame(reader)
 
     lat = []
     for i in range(CALLS):
-        t = time.perf_counter(); await call({"op": "resolve", "id": str(i)}); lat.append(time.perf_counter() - t)
+        t = time.perf_counter()
+        await call({"op": "resolve", "id": str(i)})
+        lat.append(time.perf_counter() - t)
     rss = json.loads((await call({"op": "rss"}))[1])["ok"]
-    t = time.perf_counter(); writer.write(jframe({"op": "stream", "id": "x", "bytes": TOTAL})); await writer.drain()
+    t = time.perf_counter()
+    writer.write(jframe({"op": "stream", "id": "x", "bytes": TOTAL}))
+    await writer.drain()
     n = 0
     while True:
         kind, data = await read_frame(reader)

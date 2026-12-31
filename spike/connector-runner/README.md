@@ -47,7 +47,11 @@ the `child` probe.
 
 ## Running it
 
-Run it in the lab guest only (`docs/LAB.md`), never on the host:
+In CI: `.github/workflows/spike-connector-runner.yml` runs it on every pull request that touches the spike, applies
+the rule with `evaluate.py`, writes the verdict to the job summary and keeps `results.jsonl` as an artifact. Once
+merged it can also be run by hand.
+
+Or in the lab guest (`docs/LAB.md`), never on the host:
 
 ```bash
 scripts/lab.sh push && scripts/lab.sh run 'bash ~/src/spike/connector-runner/run.sh'
@@ -61,4 +65,4 @@ scripts/lab.sh pull spike/connector-runner/results.jsonl
 
 ## Result
 
-Not run yet: waiting for the lab slot.
+Pending the first CI run on this branch's pull request.
