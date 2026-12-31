@@ -9,7 +9,6 @@ import json
 import sys
 
 import connector
-
 from wire import frame, jframe, read_frame, read_frame_sync
 
 

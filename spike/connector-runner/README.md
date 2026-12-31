@@ -65,4 +65,39 @@ scripts/lab.sh pull spike/connector-runner/results.jsonl
 
 ## Result
 
-Pending the first CI run on this branch's pull request.
+**Built-in code connectors run in the connector runner.** CI run 52947790335 at c664be5, 31 Dec 2026, on a GitHub
+runner; medians of three repeats.
+
+| Placement | resolve p50 | resolve p99 | Relay | Memory |
+| --- | --- | --- | --- | --- |
+| `inproc` | 2.3 µs | 2.6 µs | not comparable (no bytes are copied) | n/a |
+| `child` | 24.8 µs | 42.7 µs | 2,466 MB/s | 25 MB |
+| `runner` | 51.0 µs | 74.0 µs | 2,492 MB/s (slowest repeat 1,023) | 25 MB |
+
+1. **Speed: pass.** The runner adds 26 µs at the median; the limit was 1,000. A new TCP connection to it takes 0.2 ms.
+2. **Throughput: pass.** Even the slowest repeat is 20 times the 50 MB/s minimum.
+3. **Isolation: pass.**
+
+| A hostile connector can reach | `child` | `runner` |
+| --- | --- | --- |
+| IceTune's secrets, through another process's environment | yes | no |
+| The vault file | yes | no |
+| The outside directly, past the gateway | yes | no |
+| IceTune's admin API | yes | **yes** |
+
+An earlier CI run hung and gave no result: the child-process mode of the benchmark misread its pipe. That was fixed
+in c664be5; the decision rule was not changed.
+
+### What F1 must still do
+
+- **Keep the admin and client APIs off the `connectors` network.** The runner reached the admin port in this test. Only
+  the gateway may answer there.
+- **Separate the connectors from each other.** The probe in the runner could see the runner's own process. Connectors
+  that share a user id could read each other's settings and secrets, so each needs its own.
+
+### Limits of this test
+
+- The way out was tried by host name only. F1's isolation test must also try addresses, including the Docker host's
+  address on the internal network.
+- The connector was a stand-in, and a GitHub runner is not a home server. The margins are wide enough that neither
+  should change the answer.

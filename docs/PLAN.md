@@ -11,7 +11,9 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] CI there (PII scan, lint, tests, contract checks; container build with F1)
 
 ## F1 Skeleton and contract
-- [ ] Spike: do built-in code connectors run in the connector runner or in the IceTune container? (DECISIONS)
+- [x] Spike: built-in code connectors run in the connector runner (31 Dec, `spike/connector-runner/README.md`)
+- [ ] Runner isolation test: the runner reaches only the gateway (by name and by address, the Docker host included),
+      and one connector can't read another's settings, secrets or memory
 - [ ] IceTune Docker image: Python, read-only root filesystem
 - [ ] Client API, OpenAPI, versioned in the URL (`/api/v1`): search, resolve, import, metadata, segments, downloads and
       recordings; the source format on every stream
