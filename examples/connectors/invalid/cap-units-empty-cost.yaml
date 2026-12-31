@@ -1,0 +1,15 @@
+# Must be refused: a units cap whose cost names no operation.
+manifest: 0
+id: broken
+name: Broken
+version: 0.1.0
+kind: code
+entry: broken:Broken
+api: "0.1"
+capabilities: [search]
+content: [track]
+license: MIT
+hosts: []
+limits:
+  caps:
+    - {what: units, amount: 10, period: day, cost: {}}

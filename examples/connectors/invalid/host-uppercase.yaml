@@ -11,3 +11,4 @@ content: [track]
 license: MIT
 hosts:
   - host: API.Example.org
+    purpose: Test

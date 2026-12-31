@@ -11,3 +11,4 @@ content: [track]
 license: MIT
 hosts:
   - host: "api.example.org:8080"
+    purpose: Test

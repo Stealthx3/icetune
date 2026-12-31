@@ -27,6 +27,7 @@ settings:
 hosts:
   - host: api.example.org
     purpose: Directory search and station details
+# The connector returns station URLs and IceTune fetches them, so the API key's process never contacts those hosts.
 open_hosts:
   from: [content]
   schemes: [https, http]

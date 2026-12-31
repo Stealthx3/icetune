@@ -1,6 +1,6 @@
 # Proposal: the connector manifest, format 0
 
-_Status: proposal, revision 2 (31 Dec 2026), after the first review. No code is built against it until it is accepted._
+_Status: proposal, revision 3 (31 Dec 2026), after the second review. No code is built against it until it is accepted._
 _Schema: [`schema/connector-manifest.v0.schema.json`](../../schema/connector-manifest.v0.schema.json) (JSON Schema 2020-12)._
 _Examples:
 - [`fixture`](../../examples/connectors/fixture.connector.yaml): F1's first connector;
@@ -44,8 +44,13 @@ The loader reads `manifest` and `api` first, before anything else:
 3. Only then is the whole manifest checked against that format's schema. Unknown keys are errors, but `x-…` keys are
    ignored.
 
-A newer connector on an older IceTune is therefore refused with the version it needs, not with "unknown key".
-Within a format, later IceTune versions only add optional fields.
+Within format 0, fields are only ever added, and always as optional ones. **A new field raises the connector API's
+minor, and a manifest that uses it must declare that minor in `api`.** Each field is therefore tied to the connector
+API version that brought it (every field below: 0.1), and the loader checks a manifest against the fields of the
+version it declares:
+- a newer connector on an older IceTune is refused at step 2, with the version it needs, never with "unknown key";
+- a manifest that uses a newer field than it declares is refused with "`field` needs connector API X.Y; this manifest
+  declares A.B", so the mistake shows on the author's own IceTune, not on an older one.
 
 ## Fields
 
@@ -64,7 +69,7 @@ Within a format, later IceTune versions only add optional fields.
 | `auth` | no | Sign-in flow: `none` (default; an API key is just a `secret` setting). `password` and `oauth2` are reserved, and format 0 refuses to enable them |
 | `permissions` | no | Extra reach, granted per instance by the administrator. `lan` (the administrator's own network, for Navidrome and other media servers in the 0.4 beta) is reserved now |
 | `settings` | no | The settings form for each instance |
-| `hosts` | yes | Fixed hosts, each with `schemes` (default `https`), `ports` (default: the schemes' own) and a `purpose`. An empty list with no `open_hosts` means no network at all |
+| `hosts` | yes | Fixed hosts, each with `schemes` (default `https`), `ports` (default: the schemes' own) and a `purpose` (required). An empty list with no `open_hosts` means no network at all |
 | `open_hosts` | no | Hosts chosen by people or content (see below) |
 | `limits` | no | `requests`: token buckets, per host or for all hosts. `caps`: counted allowances |
 | `resources` | no, `code` only | `memory_mb` (default 128) and `cpu` (default 0.5). The administrator can lower them; IceTune caps them |
@@ -95,12 +100,40 @@ IceTune.
 Admin playlists (F2's first real source), radio directories and podcast feeds point at hosts that nobody can list in
 advance. `open_hosts` declares where such hosts may come from:
 
-- `setting:<key>`: the host of a `url` setting, such as a playlist URL the administrator enters;
-- `content`: URLs inside items the source returns, such as a playlist's entries or a feed's enclosures.
+- `setting:<key>`: the host of a `url` setting, such as a playlist URL the administrator enters. The connector's own
+  process may contact it;
+- `content`: URLs inside items the source returns, such as a playlist's entries or a feed's enclosures. **Only IceTune
+  contacts these, never the connector's process** (next section).
 
-It also declares the allowed `schemes` (default `https`) and `ports` (`any`, or a list), with a `purpose`. The review
-screen shows open hosts prominently ("reaches hosts this connector does not list"). Open hosts are still public
-addresses only, unless `lan` is granted.
+It also declares the allowed `schemes` (default `https`) and `ports` (`any`, or a list), with a `purpose`. Open hosts
+are still public addresses only, unless `lan` is granted. A public IP address written in the URL is allowed here,
+because radio lists use them. It passes the same address check, and only the ordinary notation is accepted (no octal,
+hexadecimal or single-number forms).
+
+### Who fetches what
+
+| Request | Made by | Allowed hosts |
+| --- | --- | --- |
+| Searching, browsing, looking up an item, reading the playlist or feed itself | the connector's process, through the gateway | `hosts` and `setting:` hosts |
+| The audio (and art) behind a URL from `content` | IceTune, through the gateway | any public host, within `open_hosts`' schemes and ports |
+
+For `content`, the connector's `resolve` **returns the URL** and IceTune fetches it, under every guarantee below:
+- The gateway refuses the connector's process any host outside `hosts` and `setting:`, so it can't open a connection
+  to a content host. A radio directory's API key stays between the connector and the directory.
+- A URL a connector returns is untrusted input. IceTune checks its scheme, port and address like any other request, so
+  a hostile `resolve` can't turn IceTune against the home network (`file://`, private addresses, IceTune's own ports).
+- IceTune sends the request without the connector's settings or secrets. Request headers that a connector adds to a
+  returned URL are used only when the URL is on one of its `hosts` or `setting:` hosts, and are dropped on a redirect
+  to any other host.
+- The answer goes to the client, never back to the connector. IceTune follows nested playlists and HLS segment lists
+  itself, checking each URL in them.
+- IceTune fetches a returned URL only when a client opens the stream or asks for the art, not when the connector
+  returns it.
+
+**What this doesn't stop:** a hostile connector can write data, its secret included, into a URL it returns, and
+IceTune would send that when someone plays the item. IceTune refuses a returned URL on an open host that contains one
+of the instance's secret values, plainly or in a common encoding. That catches carelessness, not intent. The review
+screen therefore says, for every connector with `content`: "can make IceTune contact any public host".
 
 ### What the gateway guarantees
 
@@ -110,9 +143,16 @@ This is part of the contract, so connector authors and reviewers can rely on it:
    so a second, different DNS answer can't redirect it (DNS rebinding).
 2. **Only public addresses are reachable.** Refused:
    - loopback, private, link-local and carrier-grade NAT ranges;
-   - unique-local IPv6, IPv4-mapped forms of all of these, multicast and other special-purpose ranges (RFC 6890's
-     registries);
+   - unique-local IPv6, multicast and other special-purpose ranges (RFC 6890's registries);
+   - IPv6 forms that carry an IPv4 address: IPv4-mapped, NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) are judged by
+     the IPv4 address inside; IPv4-compatible, local-use NAT64 (`64:ff9b:1::/48`) and Teredo (`2001::/32`) are refused
+     outright;
+   - the host's own networks, even where their addresses are public: home devices often have global IPv6 addresses;
    - cloud metadata names and addresses.
+
+   A container can't see its host's networks. IceTune refuses the prefixes on its own interfaces, plus those in its
+   "own networks" setting. **IPv6 egress stays off until that setting names the host's IPv6 prefixes,** and start-up
+   validation says so. Docker's default network has no IPv6, so nothing is lost by default.
 
    This holds whatever the name: `router.lan`, `nas.local`, a name under a wildcard DNS service that resolves to a
    private address, or a public name pointed at a home address. Only an instance granted `lan` may reach private
@@ -124,9 +164,13 @@ This is part of the contract, so connector authors and reviewers can rely on it:
 ## Ids and secrets
 
 - **Built-in ids are reserved.** A custom connector may not use an id that IceTune ships, or one on its reserved list.
-- **Vault entries are bound to the id and the package's origin.** The origin is the signing key for signed packages,
-  and the installed package's identity (source and the hash of the first installed version) for unsigned ones.
-  Another package that reuses the id gets an empty vault and a warning, not the old secrets.
+- **Secrets carry over in one way only: Update on the installed connector, confirmed by the administrator.** This
+  holds for signed and unsigned packages alike.
+  - The confirmation shows the old and new version, the package's hash and its signer, and says plainly when the
+    signer changed or is missing.
+  - Update refuses a package with another id.
+- **Add never inherits secrets.** Adding a package whose id is already installed is refused, and points to Update.
+  Removing a connector deletes its vault entries, so adding the same id later starts with an empty vault.
 - **Updates that widen reach ask again.** An update that adds hosts, ports, schemes, open hosts, permissions or
   capabilities goes back to the review screen before it runs. Its instances stay on the old version until the
   administrator accepts.
@@ -139,8 +183,8 @@ This is part of the contract, so connector authors and reviewers can rely on it:
   - `what` is `streams`, `downloads`, `requests` or `units`;
   - `period` is `hour`, `day`, `week` or `month`;
   - `rolling` is optional: a sliding window, rather than a reset at the start of each period in UTC;
-  - `units` caps need a `cost` per operation (`search`, `resolve` and so on), for sources that charge differently per
-    call;
+  - `units` caps need a `cost` for at least one operation (`search`, `resolve` and so on), for sources that charge
+    differently per call;
   - `scope` is `instance` by default (each account has its own allowance), or `shared` when all instances use one app
     key.
 
@@ -157,7 +201,9 @@ The schema can't express everything. The loader also refuses:
 - reserved ids;
 - `auth` other than `none`, and the `lan` permission, until the version that enables them.
 
-Every pattern is matched against the whole value (full match), and values with control characters are refused.
+Every pattern is matched against the whole value (full match), and values with control characters are refused. This
+needs its own loader test: Python's `jsonschema` accepts an id with a trailing newline (`id-newline.yaml`), which the
+checker in CI refuses.
 
 ## Choices made, with the alternatives
 
@@ -180,6 +226,14 @@ Every pattern is matched against the whole value (full match), and values with c
   beta.
 - Caps count per instance by default; `scope: shared` covers one app key used by every instance.
 
+**Second review:**
+- A new field raises the connector API's minor.
+- IceTune fetches content URLs; the connector's process reaches only `hosts` and `setting:` hosts.
+- Secrets carry over only through a confirmed Update.
+- The address rules name NAT64, 6to4 and the host's own networks, and allow public IP addresses in open hosts.
+- Host, address and redirect checks are built in F2, because the playlists connector needs them. The rest of the
+  gateway (rate limits, coalescing, backoff, circuit breakers) stays in F3.
+
 ## Checking
 
 CI checks the schema against the JSON Schema metaschema, and the valid examples against the schema. It also requires
@@ -188,6 +242,7 @@ every file in `examples/connectors/invalid/` to be refused. Those include:
 - an IP address as a host, an upper-case host, a port written into the host, and an `ftp` scheme;
 - a secret with a default, a wrongly typed default, a `path` default that climbs out of the volume, and an id with a
   trailing newline;
-- a `units` cap without costs, `auth: api-key`, an unknown permission, and open hosts without a purpose.
+- a host without a purpose, a `units` cap without costs or with an empty `cost`, `auth: api-key`, an unknown
+  permission, and open hosts without a purpose.
 
 The loader's own checks (above) get unit tests when the loader is written in F1.

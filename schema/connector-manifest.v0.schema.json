@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Stealthx3/icetune/schema/connector-manifest.v0.schema.json",
-  "title": "IceTune connector manifest, format 0 (proposal, revision 2)",
-  "description": "What a connector declares about itself. IceTune reads `manifest` and `api` first and names a version it can't serve; only then is the rest checked against this schema. The loader adds checks a schema can't express (docs/proposals/connector-manifest.md, Loader checks).",
+  "title": "IceTune connector manifest, format 0 (proposal, revision 3)",
+  "description": "What a connector declares about itself. IceTune reads `manifest` and `api` first and names a version it can't serve; only then is the rest checked against this schema. Fields are only ever added, as optional ones; each addition raises the connector API's minor, and a manifest that uses it must declare that minor. Every field here is from connector API 0.1. The loader adds checks a schema can't express (docs/proposals/connector-manifest.md, Loader checks).",
   "type": "object",
   "additionalProperties": false,
   "patternProperties": { "^x-[a-z0-9-]+$": true },
@@ -13,7 +13,7 @@
       "const": 0
     },
     "id": {
-      "description": "Stable identifier. Never changes once published. Ids of built-in connectors are reserved; vault entries are bound to the id and the package's origin together.",
+      "description": "Stable identifier. Never changes once published. Ids of built-in connectors are reserved. Secrets carry over only through a confirmed Update of the installed connector.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
       "minLength": 2,
@@ -80,19 +80,19 @@
       "items": { "$ref": "#/$defs/setting" }
     },
     "hosts": {
-      "description": "Every fixed host the connector contacts. The egress gateway refuses any other, apart from open_hosts. An empty list with no open_hosts means no network at all.",
+      "description": "Every fixed host the connector contacts. The egress gateway refuses its process any other, apart from setting: hosts in open_hosts. An empty list with no open_hosts means no network at all.",
       "type": "array",
       "uniqueItems": true,
       "items": { "$ref": "#/$defs/host" }
     },
     "open_hosts": {
-      "description": "For sources whose hosts are chosen by people or by content (admin playlists, radio directories, podcast feeds): the gateway allows hosts that come from the listed places, still public addresses only unless lan is granted. Flagged on the review screen as reaching hosts the connector does not list.",
+      "description": "For sources whose hosts are chosen by people or by content (admin playlists, radio directories, podcast feeds): the gateway allows hosts that come from the listed places, still public addresses only unless lan is granted; public IP addresses are allowed. Flagged on the review screen.",
       "type": "object",
       "additionalProperties": false,
       "required": ["from", "purpose"],
       "properties": {
         "from": {
-          "description": "setting:<key> (a url setting's host), content (URLs inside items the source returns, such as a playlist's entries or a feed's enclosures).",
+          "description": "setting:<key>: a url setting's host, which the connector's process may contact. content: URLs inside items the source returns, such as a playlist's entries or a feed's enclosures; the connector returns them and only IceTune fetches them, never the connector's process.",
           "type": "array",
           "minItems": 1,
           "uniqueItems": true,
@@ -112,7 +112,7 @@
             { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/port" } }
           ]
         },
-        "purpose": { "type": "string", "maxLength": 120 }
+        "purpose": { "type": "string", "minLength": 1, "maxLength": 120 }
       }
     },
     "limits": {
@@ -181,7 +181,7 @@
     "host": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["host"],
+      "required": ["host", "purpose"],
       "properties": {
         "host": {
           "description": "A DNS name, lowercase; a leading *. matches exactly one more label and may not sit on a public suffix (checked by the loader against the Public Suffix List). IP addresses are refused.",
@@ -191,7 +191,7 @@
         },
         "schemes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/scheme" }, "default": ["https"] },
         "ports": { "description": "Default: the schemes' own ports.", "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/port" } },
-        "purpose": { "description": "Why the connector contacts it, for the review screen.", "type": "string", "maxLength": 120 }
+        "purpose": { "description": "Why the connector contacts it, for the review screen.", "type": "string", "minLength": 1, "maxLength": 120 }
       }
     },
     "rate": {
@@ -215,8 +215,9 @@
         "period": { "enum": ["hour", "day", "week", "month"] },
         "rolling": { "description": "true: a sliding window; false: resets at the period's start in UTC.", "type": "boolean", "default": false },
         "cost": {
-          "description": "For units: how many each operation spends.",
+          "description": "For units: how many each operation spends; at least one.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": false,
           "properties": {
             "search": { "type": "integer", "minimum": 0 },

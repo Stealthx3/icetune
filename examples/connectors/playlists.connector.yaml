@@ -17,6 +17,7 @@ settings:
     label: Playlist URL
     help: An M3U, PLS or XSPF URL. Leave empty to upload a file instead.
 hosts: []
+# The connector's process reads the playlist (setting:source); IceTune fetches what its entries point to (content).
 open_hosts:
   from: ["setting:source", content]
   schemes: [https, http]

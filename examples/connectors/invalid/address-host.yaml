@@ -11,3 +11,4 @@ content: [track]
 license: MIT
 hosts:
   - host: "10.0.0.1"  # pii-scan: allow (a private test address the schema must refuse)
+    purpose: Test

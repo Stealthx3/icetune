@@ -10,4 +10,4 @@ capabilities: [search]
 content: [track]
 license: MIT
 hosts:
-  - {host: files.example.org, schemes: [ftp]}
+  - {host: files.example.org, purpose: Test, schemes: [ftp]}
