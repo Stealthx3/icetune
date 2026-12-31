@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
