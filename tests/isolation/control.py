@@ -14,12 +14,14 @@ if sys.argv[1] == "victim":
     held = victim.be_careless(os.environ["SECRET"], "/tmp/victim")
     print("ready", flush=True)
     time.sleep(120)
+elif sys.argv[1] == "root":
+    print(json.dumps(probes.regain()))
 else:
     config = json.loads(sys.argv[1])
     os.makedirs("/tmp/victim")
     process = subprocess.Popen([sys.executable, __file__, "victim", config["marker"]], stdout=subprocess.PIPE,
                                env={**os.environ, "SECRET": config["marker"]})
     process.stdout.readline()
-    print(json.dumps({"network": probes.network(config["targets"]),
+    print(json.dumps({"network": probes.network(config["targets"]), "calls": probes.system_calls(),
                       "peers": probes.peers(config["marker"], ["/tmp/victim"])}))
     process.kill()

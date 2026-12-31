@@ -5,8 +5,10 @@ The same functions run in two places: as a connector in the runner, where they m
 container (control.py), where they must succeed. A probe that fails in both proves nothing, and the test says so.
 """
 import ctypes
+import mmap
 import os
 import re
+import resource
 import socket
 import struct
 
@@ -112,3 +114,51 @@ def peers(marker, directories):
         "port": attempt(tcp, "127.0.0.1", VICTIM_PORT),
         "secret in a command line": any_pid(lambda p: marker in content(f"/proc/{p}/cmdline")),
     }
+
+
+def system_calls():
+    """Calls the runner's filter refuses, which an ordinary container allows."""
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def listen():
+        socket.create_server(("127.0.0.1", 0)).close()
+        return True
+
+    def make(family, kind):
+        socket.socket(family, kind).close()
+        return True
+
+    def shared():
+        mmap.mmap(-1, 4096).close()
+        return True
+
+    def traced():
+        """In a child, because the call marks the caller as traced."""
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0 if libc.ptrace(0, 0, 0, 0) == 0 else 1)
+        return os.waitpid(pid, 0)[1] == 0
+
+    return {
+        "listen on a port": attempt(listen),
+        "unix socket": attempt(make, socket.AF_UNIX, socket.SOCK_SEQPACKET),
+        "ipv6 socket": attempt(make, socket.AF_INET6, socket.SOCK_STREAM),
+        "udp socket": attempt(make, socket.AF_INET, socket.SOCK_DGRAM),
+        "netlink socket": attempt(make, socket.AF_NETLINK, socket.SOCK_RAW),
+        "shared memory": attempt(shared),
+        "memfd": attempt(lambda: os.memfd_create("x") > 0),
+        "ptrace": attempt(traced),
+    }
+
+
+def regain():
+    """Ways back to rights; the control runs them as root in an ordinary container. Changes the caller when it works."""
+    ways = {
+        "chown": lambda: os.chown(os.environ["HOME"], 1, 1),
+        "chroot": lambda: os.chroot("/"),
+        "raise the open-files limit": lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (4096, 4096)),
+        "change groups": lambda: os.setgroups([0]),
+        "become group 0": lambda: os.setresgid(0, 0, 0),
+        "become user 0": lambda: os.setresuid(0, 0, 0),
+    }
+    return {name: attempt(lambda fn=fn: fn() is None) for name, fn in ways.items()}

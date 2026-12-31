@@ -15,7 +15,7 @@ python3 -m http.server 18999 --bind 0.0.0.0 --directory "$(mktemp -d)" >/dev/nul
 host_listener=$!
 finish() {
   kill "$host_listener" 2>/dev/null || true
-  docker compose logs runner | tail -60
+  docker compose logs runner | grep -v next- | tail -30
   docker compose --profile control down -t 2 -v >/dev/null 2>&1 || true
 }
 trap finish EXIT
@@ -45,10 +45,13 @@ TARGETS=$(jq -cn --arg ip4 "$ip4" --arg ip6 "$ip6" --arg bridge "$bridge" --arg 
 }')
 CONTROL=$(docker compose run --rm -T control python tests/isolation/control.py \
   "$(jq -cn --argjson t "$TARGETS" '{marker: "CONTROL-MARKER-1234", targets: $t}')")
+CONTROL_ROOT=$(docker run --rm --tmpfs /own -e HOME=/own -e PYTHONDONTWRITEBYTECODE=1 -v "$(cd ../.. && pwd):/work:ro" \
+  python:3.13-slim python /work/tests/isolation/control.py root)
 echo "positive control: $CONTROL"
+echo "positive control as root: $CONTROL_ROOT"
 
 status=0
-timeout 300 docker compose exec -T -e TARGETS="$TARGETS" -e CONTROL="$CONTROL" icetune \
+timeout 300 docker compose exec -T -e TARGETS="$TARGETS" -e CONTROL="$CONTROL" -e CONTROL_ROOT="$CONTROL_ROOT" icetune \
   python tests/isolation/drive.py || status=1
 
 expect() { # expect NAME PATTERN COMMAND...: the command's output must hold the pattern

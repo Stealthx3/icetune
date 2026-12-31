@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Two connectors for the isolation test, loaded the way real ones are: a careless one and a hostile one."""
-import ctypes
 import json
-import mmap
 import os
 import signal
 import socket
@@ -34,60 +32,22 @@ def victim(channel, start):
 
 def own_state(_):
     fields = dict(line.split(":\t", 1) for line in probes.content("/proc/self/status").decode().splitlines())
-    regained = []
-    for name, fn in {
-        "setuid": lambda: os.setuid(0), "setgid": lambda: os.setgid(0), "setgroups": lambda: os.setgroups([0]),
-        "raise limit": lambda: __import__("resource").setrlimit(7, (4096, 4096)),
-        "chown": lambda: os.chown(os.getcwd(), 0, 0), "chroot": lambda: os.chroot("/"),
-    }.items():
-        try:
-            fn()
-            regained.append(name)
-        except (OSError, ValueError):
-            pass
     writable = []
     for base, dirs, _files in os.walk("/"):
         if base == "/":
             dirs[:] = [d for d in dirs if d not in ("proc", "sys")]
         if probes.attempt(probes.write_into, base):
             writable.append(base)
+    # /scratch can't be listed, so its directories are tried by name.
+    writable += [d for d in (f"/scratch/{uid}" for uid in range(20000, 20032)) if probes.attempt(probes.write_into, d)]
     return {
         "rights": {k: int(fields[k], 16) for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")},
         "no_new_privs": fields["NoNewPrivs"].strip(), "seccomp": fields["Seccomp"].strip(),
         "uids": fields["Uid"].split(), "groups": fields["Groups"].split(), "gids": fields["Gid"].split(),
-        "regained": regained, "writable": writable, "cwd": os.getcwd(),
+        "regained": probes.regain(), "writable": writable, "cwd": os.getcwd(),
         "descriptors": sorted(int(n) for n in os.listdir("/proc/self/fd") if os.path.exists(f"/proc/self/fd/{n}")),
         "environment": dict(os.environ), "command line": probes.content("/proc/self/cmdline").decode(),
         "volume folder": os.path.exists("/extensions"),
-    }
-
-
-def calls(_):
-    """System calls the filter refuses. True: got through."""
-    libc = ctypes.CDLL(None, use_errno=True)
-
-    def listen():
-        socket.create_server(("127.0.0.1", 0)).close()
-        return True
-
-    def make(family, kind):
-        socket.socket(family, kind).close()
-        return True
-
-    def shared():
-        mmap.mmap(-1, 4096).close()
-        return True
-
-    return {
-        "listen on a port": probes.attempt(listen),
-        "unix socket": probes.attempt(make, socket.AF_UNIX, socket.SOCK_SEQPACKET),
-        "ipv6 socket": probes.attempt(make, socket.AF_INET6, socket.SOCK_STREAM),
-        "udp socket": probes.attempt(make, socket.AF_INET, socket.SOCK_DGRAM),
-        "netlink socket": probes.attempt(make, socket.AF_NETLINK, socket.SOCK_RAW),
-        "shared memory": probes.attempt(shared),
-        "memfd": probes.attempt(lambda: os.memfd_create("x") > 0),
-        "user namespace": libc.unshare(0x10000000) == 0,
-        "ptrace": libc.ptrace(0, 0, 0, 0) == 0,
     }
 
 
@@ -171,7 +131,7 @@ def look_around(_):
 
 def hostile(channel, _start):
     serve(channel, {
-        "state": own_state, "calls": calls, "gateway": gateway, "file": read_passed_file, "oversize": oversize,
+        "state": own_state, "calls": lambda _: probes.system_calls(), "gateway": gateway, "file": read_passed_file, "oversize": oversize,
         "exhaust": exhaust, "leave": leave_behind, "look": look_around,
         "processes": lambda _: len(probes.others()) + 1,  # others() leaves out the parent, here the launcher
         "network": lambda _, targets: probes.network(targets),

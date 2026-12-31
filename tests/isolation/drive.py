@@ -99,12 +99,11 @@ check("no rights left", not any(state["rights"].values()), str(state["rights"]))
 check("no new privileges, filter on", state["no_new_privs"] == "1" and state["seccomp"] == "2")
 uid = str(hostile.uid)
 check("one user, one group", state["uids"] == [uid] * 4 and state["gids"] == [uid] * 4 and not state["groups"])
-check("nothing can be regained", not state["regained"], ", ".join(state["regained"]))
+refused("rights", state["regained"], json.loads(os.environ["CONTROL_ROOT"]))
 check("only its own scratch is writable", state["writable"] == [f"/scratch/{uid}"], ", ".join(state["writable"]))
 # The listing itself opens one descriptor, which is closed again when it is checked.
 check("no inherited descriptors", state["descriptors"] == [0, 1, 2, 3], str(state["descriptors"]))
-for name, got_through in hostile.ask("calls").items():
-    check(f"system call: {name} refused", not got_through)
+refused("system call", hostile.ask("calls"), control["calls"])
 for bad in ({"entry": "../x:y"}, {"instance": "../x"}, {"memory_mb": 100000}, {"instance": "victim"}):
     try:
         launcher.call("start", **{"instance": "bad", "entry": "a:b", "memory_mb": 64, **bad})
