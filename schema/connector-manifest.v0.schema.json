@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Stealthx3/icetune/schema/connector-manifest.v0.schema.json",
+  "title": "IceTune connector manifest, format 0 (proposal)",
+  "description": "What a connector declares about itself. IceTune reads it before loading any connector code, shows it on the admin panel for review, builds the settings form from it, and enforces its hosts and limits in the egress gateway.",
+  "type": "object",
+  "additionalProperties": false,
+  "patternProperties": { "^x-[a-z0-9-]+$": true },
+  "required": ["manifest", "id", "name", "version", "kind", "api", "capabilities", "content", "hosts", "license"],
+  "properties": {
+    "manifest": {
+      "description": "The manifest format's version. This schema is format 0; format 1 is frozen with connector API 1 at IceTune 1.0.",
+      "const": 0
+    },
+    "id": {
+      "description": "Stable identifier, unique across all connectors. Never changes once published: settings, vault entries and item mappings are keyed by it.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "minLength": 2,
+      "maxLength": 48
+    },
+    "name": { "description": "Display name.", "type": "string", "minLength": 1, "maxLength": 64 },
+    "version": {
+      "description": "The connector's own version (Semantic Versioning 2.0.0).",
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "summary": { "description": "One line for the Connectors page.", "type": "string", "maxLength": 160 },
+    "kind": {
+      "description": "code: a Python package run in the connector runner. definition: a YAML description of an HTTP API run by IceTune's definition engine (format arrives with the 0.4 beta).",
+      "enum": ["code", "definition"]
+    },
+    "entry": {
+      "description": "Code connectors only: the object IceTune loads, as module:attribute. The package also registers it under the icetune.connectors entry-point group with the connector's id as the name.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "api": {
+      "description": "The connector API version the connector needs, as MAJOR.MINOR: any API version with the same major and a minor at least this one. While the major is 0, the minor must match exactly. A connector that asks for an unsupported version is disabled with a message naming the version it needs.",
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$"
+    },
+    "capabilities": {
+      "description": "What the connector can do. IceTune calls only the operations listed here.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "enum": ["search", "browse", "resolve", "live", "download", "import"] }
+    },
+    "content": {
+      "description": "Kinds of item the connector returns.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "enum": ["track", "album", "artist", "playlist", "station", "podcast", "episode"] }
+    },
+    "instances": {
+      "description": "single: one instance per IceTune. multiple: several, such as one per account; each instance has its own settings and vault entries.",
+      "enum": ["single", "multiple"],
+      "default": "single"
+    },
+    "auth": {
+      "description": "How an instance signs in. none needs nothing; the others are reserved for later formats and connector API versions.",
+      "enum": ["none", "api-key", "password", "oauth2"],
+      "default": "none"
+    },
+    "settings": {
+      "description": "Settings for each instance, in display order. The admin panel builds its form from this list. Values of type secret go to the credential vault and are handed only to this connector's process.",
+      "type": "array",
+      "default": [],
+      "items": { "$ref": "#/$defs/setting" }
+    },
+    "hosts": {
+      "description": "Every host the connector contacts. The egress gateway refuses any other. A connector that contacts nothing (such as one reading local files) lists none.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/host" }
+    },
+    "limits": {
+      "description": "The source's published limits. The gateway enforces requests as token buckets; daily caps are counted and shown as quota use.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": { "type": "array", "items": { "$ref": "#/$defs/rate" } },
+        "daily": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "streams": { "type": "integer", "minimum": 1 },
+            "downloads": { "type": "integer", "minimum": 1 },
+            "requests": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    },
+    "resources": {
+      "description": "Code connectors only: what the connector's process may use. The administrator can lower these; IceTune applies its own maximums.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "memory_mb": { "type": "integer", "minimum": 16, "maximum": 1024, "default": 128 },
+        "cpu": { "type": "number", "exclusiveMinimum": 0, "maximum": 2, "default": 0.5 }
+      }
+    },
+    "license": { "description": "The connector's licence, as an SPDX expression.", "type": "string", "minLength": 1 },
+    "homepage": { "type": "string", "format": "uri", "pattern": "^https://" },
+    "terms": { "description": "The source's terms of use, for the review screen.", "type": "string", "format": "uri", "pattern": "^https://" },
+    "author": { "type": "string", "maxLength": 128 }
+  },
+  "allOf": [
+    { "if": { "properties": { "kind": { "const": "code" } } }, "then": { "required": ["entry"] } },
+    { "if": { "properties": { "kind": { "const": "definition" } } }, "then": { "not": { "anyOf": [{ "required": ["entry"] }, { "required": ["resources"] }] } } }
+  ],
+  "$defs": {
+    "setting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "type", "label"],
+      "properties": {
+        "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$" },
+        "type": { "enum": ["string", "secret", "integer", "boolean", "choice", "url", "path"] },
+        "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "help": { "type": "string", "maxLength": 300 },
+        "required": { "type": "boolean", "default": false },
+        "default": { "type": ["string", "integer", "boolean"] },
+        "choices": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value", "label"],
+            "properties": { "value": { "type": "string" }, "label": { "type": "string" } }
+          }
+        },
+        "minimum": { "type": "integer" },
+        "maximum": { "type": "integer" }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "choice" } } }, "then": { "required": ["choices"] }, "else": { "not": { "required": ["choices"] } } },
+        { "if": { "properties": { "type": { "const": "secret" } } }, "then": { "not": { "required": ["default"] } } }
+      ]
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host"],
+      "properties": {
+        "host": {
+          "description": "A DNS name; a leading *. matches exactly one more label. IP addresses are not allowed.",
+          "type": "string",
+          "pattern": "^(\\*\\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+        },
+        "ports": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "integer", "minimum": 1, "maximum": 65535 }, "default": [443] },
+        "purpose": { "description": "Why the connector contacts it, for the review screen.", "type": "string", "maxLength": 120 }
+      }
+    },
+    "rate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests", "per_seconds"],
+      "properties": {
+        "host": { "description": "Which declared host this applies to; all of them when left out.", "type": "string" },
+        "requests": { "type": "integer", "minimum": 1 },
+        "per_seconds": { "type": "number", "exclusiveMinimum": 0 },
+        "burst": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

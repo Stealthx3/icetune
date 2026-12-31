@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The fixture provider's manifest: the first connector (F1). Local test files with known tags; no network.
+manifest: 0
+id: fixture
+name: Fixture provider
+version: 0.1.0
+summary: Local test files with known tags, for proving IceTune's shared features with no account or network.
+kind: code
+entry: icetune.connectors.fixture:FixtureConnector
+api: "0.1"
+capabilities: [search, browse, resolve, live]
+content: [track, album, artist, station]
+instances: single
+auth: none
+settings:
+  - key: path
+    type: path
+    label: Fixture folder
+    help: Folder inside IceTune's extensions volume that holds the fixture files and their tags.
+    default: fixtures
+hosts: []
+resources:
+  memory_mb: 64
+  cpu: 0.25
+license: GPL-3.0-or-later
+homepage: https://github.com/Stealthx3/icetune
+author: IceSuite
