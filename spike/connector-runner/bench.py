@@ -47,7 +47,7 @@ def bench_inproc():
 def bench_stdio():
     here = os.path.dirname(os.path.abspath(__file__))
     p = subprocess.Popen([sys.executable, os.path.join(here, "runner.py"), "stdio"], stdin=subprocess.PIPE,
-                         stdout=subprocess.PIPE, bufsize=0)
+                         stdout=subprocess.PIPE)
     w, r = p.stdin, p.stdout
 
     def call(msg):

@@ -12,17 +12,17 @@ trap 'docker compose down -t 1 >/dev/null 2>&1' EXIT
 : >results.jsonl
 for i in $(seq "$REPEATS"); do
   for mode in inproc stdio "tcp runner 7700"; do
-    docker compose exec -T icetune python bench.py $mode | tee -a results.jsonl
+    timeout 120 docker compose exec -T icetune python bench.py $mode | tee -a results.jsonl
   done
 done
 # Isolation. In-process: the probe runs inside IceTune's own process environment. Child: a separate process in
 # IceTune's container started with an empty environment (the best a same-container launcher can do without
 # privileges). Runner: the connector-runner container.
-docker compose exec -T icetune python probe.py inproc localhost | tee -a results.jsonl
-docker compose exec -T icetune env -i /usr/local/bin/python probe.py child localhost | tee -a results.jsonl
-docker compose exec -T runner python probe.py runner icetune | tee -a results.jsonl
+timeout 120 docker compose exec -T icetune python probe.py inproc localhost | tee -a results.jsonl
+timeout 120 docker compose exec -T icetune env -i /usr/local/bin/python probe.py child localhost | tee -a results.jsonl
+timeout 120 docker compose exec -T runner python probe.py runner icetune | tee -a results.jsonl
 # The hop: TCP connect + one small round trip, median of 200, to the runner and to an outside host.
-docker compose exec -T icetune python - <<'PY' | tee -a results.jsonl
+timeout 120 docker compose exec -T icetune python - <<'PY' | tee -a results.jsonl
 import json, socket, statistics, time
 def rtt(host, port, n=200):
     out = []

@@ -21,7 +21,8 @@ def med(mode, key):
     return statistics.median(r[key] for r in speed[mode])
 
 
-lines = ["## Connector-runner spike", "", "| Placement | resolve p50 (µs) | resolve p99 (µs) | stream (MB/s) | RSS (KiB) |",
+lines = ["## Connector-runner spike", "",
+         "| Placement | resolve p50 (µs) | resolve p99 (µs) | stream (MB/s) | RSS (KiB) |",
          "| --- | --- | --- | --- | --- |"]
 for mode in ("inproc", "stdio", "tcp"):
     if mode in speed:

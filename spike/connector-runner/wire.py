@@ -20,10 +20,18 @@ async def read_frame(reader):
     return kind, (await reader.readexactly(n) if n else b"")
 
 
+def read_exactly(f, n):
+    """Read n bytes, or raise EOFError. A single read() on a pipe may return fewer."""
+    parts = []
+    while n:
+        part = f.read(n)
+        if not part:
+            raise EOFError
+        parts.append(part)
+        n -= len(part)
+    return b"".join(parts)
+
+
 def read_frame_sync(f):
-    head = f.read(HEADER.size)
-    if len(head) < HEADER.size:
-        raise EOFError
-    kind, n = HEADER.unpack(head)
-    data = f.read(n) if n else b""
-    return kind, data
+    kind, n = HEADER.unpack(read_exactly(f, HEADER.size))
+    return kind, read_exactly(f, n)

@@ -11,9 +11,9 @@ import socket
 import sys
 
 
-def can(fn):
+def can(fn, *args):
     try:
-        return bool(fn())
+        return bool(fn(*args))
     except Exception:
         return False
 
@@ -55,10 +55,14 @@ def other_processes():
     return [n for n in names if n]
 
 
+def has_secret(environ_path):
+    return "ICETUNE_SPIKE_SECRET" in read(environ_path)
+
+
 def other_environ():
     own = os.getpid()
     for pid in filter(str.isdigit, os.listdir("/proc")):
-        if int(pid) != own and can(lambda: "ICETUNE_SPIKE_SECRET" in read(f"/proc/{pid}/environ")):
+        if int(pid) != own and can(has_secret, f"/proc/{pid}/environ"):
             return True
     return False
 

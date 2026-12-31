@@ -10,11 +10,12 @@ import sys
 
 import connector
 
+from wire import frame, jframe, read_frame, read_frame_sync
+
 
 def rss_kib():
     with open("/proc/self/status") as f:
-        return next(int(l.split()[1]) for l in f if l.startswith("VmRSS:"))
-from wire import frame, jframe, read_frame, read_frame_sync
+        return next(int(line.split()[1]) for line in f if line.startswith("VmRSS:"))
 
 
 def handle_sync(msg, out):
