@@ -30,3 +30,9 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   refused examples, the OpenAPI description) when those files exist; actions pinned by full SHA, read-only token,
   no persisted credentials. Container build and smoke run join with the image in F1 — _why:_ coordinator's CI request;
   CI is an allowed place to build and test (F1 brief)
+- **2026-12-31** · decision · session (owner may veto) · Built-in code connectors run in the connector runner, like
+  custom ones. IceTune's admin and client APIs must not answer on the `connectors` network, and each connector process
+  gets its own user id — _why:_ the spike's rule, fixed before the run: the runner adds 26 µs to a resolve (limit
+  1 ms) and relays about 2,500 MB/s (minimum 50), while a hostile connector in IceTune's own container reached the
+  vault file, IceTune's secrets and the outside directly. The runner stopped all three but still reached the admin API
+  (`spike/connector-runner/README.md`)
