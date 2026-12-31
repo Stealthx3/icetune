@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+line-length = 120
+target-version = "py313"
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP"]
