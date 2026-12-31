@@ -1,0 +1,14 @@
+# Must be refused: open hosts without a purpose.
+manifest: 0
+id: broken
+name: Broken
+version: 0.1.0
+kind: code
+entry: broken:Broken
+api: "0.1"
+capabilities: [search]
+content: [track]
+license: MIT
+hosts: []
+open_hosts:
+  from: [content]

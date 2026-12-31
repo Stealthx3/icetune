@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Sketch of F2's admin playlists connector: M3U, PLS and XSPF files or URLs whose entries point anywhere.
+manifest: 0
+id: playlists
+name: Admin playlists
+version: 0.1.0
+summary: Playlists the administrator adds, as files or URLs.
+kind: code
+entry: icetune.connectors.playlists:PlaylistsConnector
+api: "0.1"
+capabilities: [browse, resolve, live]
+content: [playlist, track, station]
+instances: multiple
+settings:
+  - key: source
+    type: url
+    label: Playlist URL
+    help: An M3U, PLS or XSPF URL. Leave empty to upload a file instead.
+hosts: []
+open_hosts:
+  from: ["setting:source", content]
+  schemes: [https, http]
+  ports: any
+  purpose: The playlist itself and the streams its entries point to
+license: GPL-3.0-or-later
+homepage: https://github.com/Stealthx3/icetune
+author: IceSuite

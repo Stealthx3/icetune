@@ -9,7 +9,7 @@ kind: code
 entry: icetune.connectors.fixture:FixtureConnector
 api: "0.1"
 capabilities: [search, browse, resolve, live]
-content: [track, album, artist, station]
+content: [track, album, artist, station, folder]
 instances: single
 auth: none
 settings:
