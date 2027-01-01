@@ -50,3 +50,13 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   an internal one. Connectors reach the gateway through a loopback socket that the launcher hands to IceTune, and
   IceTune commands the launcher over a Unix socket on a shared volume (built and tested in icetune#8) — _why:_ on an
   internal network the admin port and the Docker host's bridge address stay reachable unless each is closed separately
+- **2026-12-31** · decision · coordinating session (owner may veto) · A connector is one process: the runner's filter
+  refuses a second one, and the launcher ends it by process id as root and waits for the kernel's confirmation. A
+  source that needs a program of its own gets a service of IceTune's instead. None of the planned sources does
+  (`docs/RUNNER.md`) — _why:_ review of icetune#8: a helper running under the connector's own user id could be killed
+  or frozen by it, so a connector could outlive Stop and reach the next one in its slot
+- **2026-12-31** · decision · coordinating session (owner may veto) · `start` names the connector's own package
+  directory and nothing else is added — _why:_ with every connector's directory on the path, one package could replace
+  another's code and get its secrets
+- **2026-12-31** · decision · coordinating session (owner may veto) · CPU shares per connector wait until custom
+  connectors (0.4) — _why:_ F1 to 0.3 run built-in connectors only
