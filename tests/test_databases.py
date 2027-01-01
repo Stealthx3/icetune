@@ -259,15 +259,20 @@ def test_a_change_is_made_whole_or_not_at_all(panel, monkeypatch):  # noqa: F811
     panel(test)
 
 
-def test_the_panel_waits_for_its_answer_only(panel):  # noqa: F811
+def test_a_change_on_the_panel_that_waits_stops_no_sound(panel):  # noqa: F811
+    """Only requests with a token wait with it: they need the same file."""
     async def test(it):
+        url = await radio(it.it)
         await it.sign_in()
-        with locked(it.it.folder / "config.db"):
-            late = asyncio.create_task(it.ask("POST", "/api/codes", {}))
-            began = time.monotonic()
-            await asyncio.sleep(0.2)
-            assert (await it.it.ask("/health", token=""))[0] == 200 and await it.it.good("/api/v1/me")
-            assert time.monotonic() - began < 1 and not late.done()
-        assert (await late)[0] == 200
+        async with it.it.http.get(url) as response:
+            with locked(it.it.folder / "config.db"):
+                late = asyncio.create_task(it.ask("POST", "/api/codes", {}))
+                began = time.monotonic()
+                while time.monotonic() - began < 1.5:
+                    asked = time.monotonic()
+                    await response.content.readexactly(1000)
+                    assert (await it.it.ask("/health", token=""))[0] == 200 and time.monotonic() - asked < 0.5
+                assert not late.done()
+            assert (await late)[0] == 200
 
     panel(test)
