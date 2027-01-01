@@ -129,6 +129,8 @@ def main(argv=None):
     args = parser().parse_args(argv)
     os.umask(0o077)  # the databases are nobody else's business
     data = Path(os.environ.get("ICETUNE_DATA", "/data"))
+    if not os.access(data, os.W_OK | os.X_OK):
+        sys.exit(f"wrong setting: the data folder {data} must exist and belong to user {os.getuid()}, who runs IceTune")
     if not args.command:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
         try:

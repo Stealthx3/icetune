@@ -9,7 +9,7 @@ import os
 import re
 import secrets
 import time
-from collections import Counter
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -26,7 +26,8 @@ logger = logging.getLogger("icetune.api")
 IDLE = 30 * 60
 LIFE = 24 * 3600
 MAX_OPEN = 4  # responses at once for one address
-MAX_OPEN_CLIENT = 32  # and for all addresses of one client: a reader that stops reading holds its response for long
+MAX_OPEN_CLIENT = 32  # and for all addresses of one client
+STALLED = 60  # seconds without the listener taking anything, after which a response makes room for a new one
 MAX_STREAMS = 1000  # addresses for each client; the one unused for longest goes first
 FIRST_BYTE = 25
 CHUNK = 256 * 1024
@@ -50,6 +51,12 @@ def source_format(format: sdk.Format) -> str:
 
 
 @dataclass(eq=False)
+class Response:
+    transport: object
+    waiting: float | None = None  # since when the listener hasn't taken what was sent
+
+
+@dataclass(eq=False)
 class Entry:
     client: str
     instance: object
@@ -69,7 +76,7 @@ class Entry:
 class Streams:
     def __init__(self, config, supervisor):
         self.config, self.supervisor, self.entries = config, supervisor, {}
-        self.open_of = Counter()  # responses for each client
+        self.open_of = defaultdict(set)  # each client's responses
 
     def add(self, client: str, instance, key: str, stream: sdk.Stream) -> dict:
         now = clock()
@@ -104,26 +111,39 @@ class Streams:
             raise Problem("stream-ended", "resolve the item again")
         serve = self._held if isinstance(entry.stream.source, sdk.Held) else self._file
         if request.method == "HEAD":
-            return await serve(request, entry)
+            return await serve(request, entry, None)
         if entry.open >= MAX_OPEN:
             raise Problem("rate-limited", f"{MAX_OPEN} responses are open for this address")
-        if self.open_of[entry.client] >= MAX_OPEN_CLIENT:
-            raise Problem("rate-limited", f"{MAX_OPEN_CLIENT} responses are open for this client")
+        responses, mine = self.open_of[entry.client], Response(request.transport)
+        if len(responses) >= MAX_OPEN_CLIENT:
+            self.make_room(responses)
         entry.open += 1
-        self.open_of[entry.client] += 1
+        responses.add(mine)
         try:
-            return await serve(request, entry)
+            return await serve(request, entry, mine)
         finally:
             entry.open -= 1
-            self.open_of[entry.client] -= 1
+            responses.discard(mine)
             entry.used = clock()
+
+    @staticmethod
+    def make_room(responses: set[Response]):
+        """End the response whose listener has taken nothing for longest. Players that were left paused would otherwise
+        lock their client out until their addresses end. One that goes on later resolves again."""
+        stalled = [r for r in responses if r.waiting is not None and clock() - r.waiting >= STALLED]
+        if not stalled:
+            raise Problem("rate-limited", f"{MAX_OPEN_CLIENT} responses are open for this client")
+        longest = min(stalled, key=lambda r: r.waiting)
+        responses.discard(longest)
+        if longest.transport:
+            longest.transport.abort()
 
     def _headers(self, entry):
         return {"Content-Type": media_type(entry.stream.format), "Referrer-Policy": "no-referrer",
                 "X-IceTune-Source-Format": source_format(entry.stream.format),
                 "Content-Security-Policy": "default-src 'none'; sandbox"}
 
-    async def _send(self, request, entry, response, pieces):
+    async def _send(self, request, entry, mine, response, pieces):
         """Send audio until it ends, the listener leaves or the address ends. A response that isn't complete is cut off,
         so that a player can tell."""
         try:
@@ -144,7 +164,9 @@ class Streams:
         watcher = asyncio.create_task(watch())
         try:
             async for piece in pieces:
+                mine.waiting = clock()
                 await response.write(piece)
+                mine.waiting = None
             await response.write_eof()
         except ConnectionError:
             pass  # the listener left, or the address ended
@@ -157,7 +179,7 @@ class Streams:
             watcher.cancel()
         return response
 
-    async def _held(self, request, entry):
+    async def _held(self, request, entry, mine):
         headers = self._headers(entry)
         if request.method == "HEAD":
             return web.StreamResponse(headers=headers)
@@ -171,13 +193,13 @@ class Streams:
                     async for piece in audio:
                         yield piece
 
-                return await self._send(request, entry, web.StreamResponse(headers=headers), pieces())
+                return await self._send(request, entry, mine, web.StreamResponse(headers=headers), pieces())
         except CallError as err:
             raise problem_of(err, entry.instance.name) from None
         except (TimeoutError, StopAsyncIteration):
             raise Problem("source-failed", "no audio came", source=entry.instance.name) from None
 
-    async def _file(self, request, entry):
+    async def _file(self, request, entry, mine):
         if not isinstance(entry.stream.source, sdk.File):
             raise Problem("source-failed", "this version can't fetch from addresses yet", source=entry.instance.name)
         try:
@@ -219,7 +241,7 @@ class Streams:
                     left -= len(piece)
                     piece = await read(left)
 
-            return await self._send(request, entry, response, pieces())
+            return await self._send(request, entry, mine, response, pieces())
 
 
 def wanted(request, tag: str, size: int) -> tuple[int, int] | None:

@@ -7,6 +7,9 @@ if [ -z "${GITHUB_ACTIONS:-}" ] && [ "$(hostname)" != lab-icetune-main ]; then
   echo "run this in CI or in lab-icetune-main" >&2
   exit 1
 fi
+# The image's own base, so that the proof is about what ships.
+PYTHON_IMAGE=$(sed -nE 's/^FROM (python:[^ ]+) AS base$/\1/p' ../../Dockerfile)
+export PYTHON_IMAGE
 docker version --format 'Docker {{.Server.Version}}'
 uname -r
 
@@ -26,7 +29,7 @@ trap finish EXIT
 DEPS=$(mktemp -d)
 export DEPS
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$DEPS:/deps" -v "$(cd ../.. && pwd)/requirements.txt:/r.txt:ro" \
-  python:3.13-slim pip install -q --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: \
+  "$PYTHON_IMAGE" pip install -q --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: \
   --target /deps -r /r.txt
 chmod 755 "$DEPS"
 docker compose up -d --quiet-pull runner icetune
@@ -55,7 +58,7 @@ TARGETS=$(jq -cn --arg ip4 "$ip4" --arg ip6 "$ip6" --arg bridge "$bridge" --arg 
 CONTROL=$(docker compose run --rm -T control python tests/isolation/control.py \
   "$(jq -cn --argjson t "$TARGETS" '{marker: "CONTROL-MARKER-1234", targets: $t}')")
 CONTROL_ROOT=$(docker run --rm --tmpfs /own -e HOME=/own -e PYTHONDONTWRITEBYTECODE=1 -v "$(cd ../.. && pwd):/work:ro" \
-  python:3.13-slim python /work/tests/isolation/control.py root)
+  "$PYTHON_IMAGE" python /work/tests/isolation/control.py root)
 # The system calls by number, as this machine's kernel headers have them.
 include='#include <sys/syscall.h>'
 names=$(cc -E -dM - <<<"$include" | sed -nE 's/^#define __NR_([a-z0-9_]+) .*/\1/p')
@@ -63,7 +66,7 @@ SYSCALLS=$({ echo "$include"; for n in $names; do echo "= $n __NR_$n"; done; } |
   sed -nE 's/^= ([a-z0-9_]+) ([0-9]+)$/\1 \2/p' | jq -cRn '[inputs | split(" ") | {(.[0]): (.[1] | tonumber)}] | add')
 unfiltered() { # unfiltered [docker run options]: every refused call, without any filter
   docker run --rm --security-opt seccomp=unconfined "$@" -e PYTHONDONTWRITEBYTECODE=1 -v "$(cd ../.. && pwd):/work:ro" \
-    python:3.13-slim python /work/tests/isolation/control.py calls "$SYSCALLS"
+    "$PYTHON_IMAGE" python /work/tests/isolation/control.py calls "$SYSCALLS"
 }
 UNFILTERED_USER=$(unfiltered --user 10003:10003 --cap-drop ALL)
 UNFILTERED_ROOT=$(unfiltered --cap-add ALL --security-opt apparmor=unconfined)
@@ -74,7 +77,7 @@ echo "positive control as root: $CONTROL_ROOT"
 dump=$(mktemp -d)/core
 sudo sysctl -q -w "kernel.core_pattern=|$(command -v tee) $dump"
 crashed() { for _ in 1 2 3 4 5 6; do [ -s "$dump" ] && break; sleep 0.5; done; sudo test -s "$dump"; }
-docker run --rm --ulimit core=0 -v "$(cd ../.. && pwd):/work:ro" python:3.13-slim \
+docker run --rm --ulimit core=0 -v "$(cd ../.. && pwd):/work:ro" "$PYTHON_IMAGE" \
   python /work/tests/isolation/control.py segfault >/dev/null 2>&1 || true
 
 status=0
@@ -112,7 +115,7 @@ launch() { # launch NETWORK [docker run options]
     --security-opt no-new-privileges:true --network "$network" ${SCRATCH---tmpfs /scratch:size=64m,nr_inodes=4096} --tmpfs /run/icetune:mode=0755 \
     -e PYTHONPATH=/work/src -e PYTHONDONTWRITEBYTECODE=1 -e ICETUNE_USER=10001:10001 \
     -v "$(cd ../.. && pwd):/work:ro" "$@" \
-    python:3.13-slim python -m icetune.runner.launcher
+    "$PYTHON_IMAGE" python -m icetune.runner.launcher
 }
 expect "control: the right settings start" "ready" launch none
 expect "refuses a network" "wrong setting: network_mode" launch bridge

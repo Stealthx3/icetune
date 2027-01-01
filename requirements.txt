@@ -26,6 +26,8 @@ rpds-py==2026.12.2 \
     --hash=sha256:6b3cd73fefd98fc0ee2b0090176ae9384fdd2c13780ab2cc7e6f6f6b9ccf7ef2 \
     --hash=sha256:c54adb40529fa96cd74969edb3f3f78af8576d6b0b328f900993ac06e49ccc5b
 # The HTTP server of the client API, and the client that the egress gateway will use (F2); the rest is what it needs
+# With every new aiohttp, tests/test_api.py must pass: icetune.api.server.Runner overrides a private method of it, so
+# that malformed requests get problem documents (test_requests_that_are_not_http, test_idle_connections_close).
 aiohttp==3.14.5 \
     --hash=sha256:74efb69332b85675b1eabd760a8cfc2e2cf42c60607c66f88014c1bdfb40942d \
     --hash=sha256:1ffa3a523a36d8628f98c06492ae16a31a23d14c0b4ec721757b477319f656d6 \

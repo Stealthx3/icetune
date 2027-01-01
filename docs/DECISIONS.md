@@ -97,3 +97,11 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
 - **2027-01-01** · decision · session (owner may veto) · Both database files carry a version, and IceTune refuses a newer
   one; a client has at most 32 open audio responses; an idle connection ends after 75 seconds — _why:_ the review of
   icetune#12; an older IceTune could damage a newer file, and one client could hold up the others
+- **2027-01-01** · decision · session (owner may veto) · The image is one layer, copied from the finished file system —
+  _why:_ pip and other removed parts would otherwise still be shipped in a layer below, and the third-party notice
+  wouldn't describe everything
+- **2027-01-01** · decision · session (owner may veto) · The isolation test runs on the image's own base and with the
+  runner settings of `compose.yaml`; a test compares them — _why:_ it should prove something about what ships
+- **2027-01-01** · decision · session (owner may veto) · A client at its limit of 32 open audio responses loses the one
+  whose listener has taken nothing for longest, if that is at least a minute — _why:_ players left paused would lock it
+  out for up to a day, and a minute spares a player that only has a full buffer

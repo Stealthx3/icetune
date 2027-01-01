@@ -49,8 +49,6 @@ Candidates to watch: an F1 exit-check script that starts the image and drives th
 - 2026-12-31 — created; repository and spike at medium effort.
 
 ## Handoff
-Merged: the manifest, the connector runner and runtime with the fixture provider, and client API contract revision 5
-(revision 6 comes with the server).
-The client API's server (`src/icetune/api`) is in review. Next, each as its own pull request: the container image with
-its third-party notice, the test player with a minimal admin panel, then F1's exit check. The coordinating session gives
-the word for F2.
+Merged: the manifest, the connector runner and runtime with the fixture provider, and the client API (contract and
+server). The container image with its third-party notice is in review. Next, each as its own pull request: the test
+player with a minimal admin panel, then F1's exit check. The coordinating session gives the word for F2.

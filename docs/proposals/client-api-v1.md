@@ -1,9 +1,10 @@
 # IceTune client API v1
 
-_Status: revision 6 (1 Jan 2027). Revision 4 was accepted on 31 Dec 2026 (icetune#4); revision 5 settled what the
-connector runtime left open, and revision 6 what the server's review found._
+_Status: revision 7 (1 Jan 2027). Revision 4 was accepted on 31 Dec 2026 (icetune#4); revision 5 settled what the
+connector runtime left open, and revisions 6 and 7 what the server's
+reviews found._
 _Description: [`openapi/icetune-api-v1.yaml`](../../openapi/icetune-api-v1.yaml) (OpenAPI 3.1.1), version
-`1.0.0-draft.6`._
+`1.0.0-draft.7`._
 
 ## Scope
 
@@ -30,6 +31,13 @@ Milestones fill it in:
 - favourites, play events and now playing;
 - the per-client holdings list (F4);
 - the wanted list (F4).
+
+## Revision 7: limits an app can meet
+
+- **32 open audio responses for each client,** on top of 4 for each stream URL. At that limit IceTune ends the one whose
+  listener has taken nothing for longest, if that is at least a minute, and otherwise answers 429. _Why:_ players that
+  were left paused would lock the client out for up to a day.
+- **Malformed requests** and an unknown `Expect` header get 400 `invalid-request`, as a problem document.
 
 ## Revision 6: lists that aren't complete
 
