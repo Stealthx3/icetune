@@ -12,6 +12,9 @@ do. Code: [`src/icetune/runner`](../src/icetune/runner); proof: [`tests/isolatio
 - **A connector is one process.** It may start threads, but the filter refuses a second process. The launcher is its
   parent: it ends the connector by process id, as root, and waits for the kernel's confirmation before it cleans the
   slot and gives it to anyone else. Nothing a connector does can prevent or outlive that.
+- **A folder nobody else can enter.** Each connector's scratch folder lies inside one that belongs to root and that only
+  its own group may pass through, so it can't open its files to another connector, whatever modes it sets. A slot is
+  free again only once its folder is empty; a cleaning that fails is tried again.
 - **Only its own code.** IceTune names the connector's own package directory when it starts one. It comes after the
   standard library and before the image's other packages, and no other connector's directory is added.
 - **No network at all** (`network_mode: none`). The launcher opens the gateway's port on the runner's own loopback and
@@ -41,31 +44,40 @@ kernel's own headers; its control is a container without any filter, because Doc
 | IceTune's admin and client APIs, the Docker host's bridge addresses, a public host, the cloud metadata address, DNS | name, IPv4 and IPv6 address, direct DNS queries |
 | The launcher's memory, environment, open files, limits and priority; sending it signals | `/proc`, system calls |
 | Another connector's memory, environment, open files, scratch folder, port; sending it signals | `/proc`, system calls, file access |
-| Getting rights back, opening ports, other socket types, shared memory, tracing | direct calls |
+| Getting rights back, opening ports, other socket types, shared memory, tracing, terminals, larger pipes | direct calls |
+| Being spared when memory runs out, by lowering its own score | `/proc` |
+| Leaving a crashed connector's memory with the host's crash handler | a segmentation fault |
 | Replacing another connector's modules, or the standard library's | a package that ships the same names |
 | Using up memory, threads, open files or the number of files; oversized replies | hostile behaviour |
 | Outliving Stop: signalling every process of its user id in a loop, behind an unreadable name and an ended main thread | hostile behaviour |
-| Making its slot unusable: unreadable folders, 1,200 nested ones, 20 with very long names | hostile behaviour |
+| Making its slot unusable: unreadable folders, 1,200 nested ones, 20 with very long names, files a partner put there | hostile behaviour |
 
 Public IPv6 addresses aren't tried, because GitHub's machines have no IPv6 route out; the IPv6 probe uses IceTune's own
 address.
 
 ## What it doesn't do
 
-- **CPU isn't limited per connector.** Connectors run at a lower priority inside the container's total. A limit for
+- **CPU isn't limited per connector.** Connectors run at the lowest priority inside the container's total. A limit for
   each needs control groups, which a container doesn't get without far wider rights.
 - **Scratch space is shared.** One connector can fill the 64 MB, or use up the 4,096 files, and leave the others none.
   It can't read theirs.
 - **Not all memory is counted per connector.** Each has a limit on its data and address space, and the launcher ends
-  one whose resident memory goes over. What sockets, pipes and scratch files hold counts towards the container only;
-  the limit of 64 open files keeps the first two small. If the whole container runs out, the kernel ends the largest
-  process, which can be an honest connector.
+  one whose resident memory goes over. It looks four times a second, so a hostile one can reach its limit plus 256 MB
+  for a moment. What sockets, pipes and scratch files hold counts towards the container only. Pipes keep their normal
+  size of 64 KiB, so 64 open files hold about 2 MiB in pipes, or a few MiB in socket buffers.
+- **When the whole container runs out of memory, the kernel chooses.** It takes a connector before the launcher, and
+  among connectors the one that holds the most, which can be an honest one. A connector can't get itself spared: the
+  launcher ends one that lowers its own score, within the same quarter of a second.
 - **The container's memory decides how many connectors fit,** not the 32 slots: 512 MB holds four at the default
   128 MB. IceTune must not start more than fit.
 - **Connectors can see that others exist**, and the command lines that name their code. Those never hold secrets.
-- **Two connectors that work together can pass each other data,** for example through their process names, which any
-  process may read. The limits on one connector's hosts therefore don't hold against a second hostile one that helps
-  it. An honest connector gives nothing away like this.
+- **Two connectors that work together can pass each other data.** Any process may read another's name and command
+  line, which a connector can change, and `/proc/net/tcp`. Locks on shared read-only files, the load and how full the
+  scratch space is carry data too. Scratch folders and terminals are closed to this. So the limits on one connector's
+  hosts don't hold against a second hostile one that helps it, and two instances of one connector count as two. An
+  honest connector gives nothing away like this. Hiding the processes from each other would take a right
+  (`SYS_ADMIN`) that the launcher shouldn't have, and would leave the other ways open.
+- **Thread limits count per user id on the whole host,** so two IceTunes on one host share them.
 - **A connector can't run programs.** See below.
 - **One kernel.** A kernel flaw that breaks out of a container breaks this too.
 - IceTune has to limit gateway connections that haven't shown a token; that comes with the gateway.

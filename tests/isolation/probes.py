@@ -6,6 +6,7 @@ container (control.py), where they must succeed. A probe that fails in both prov
 """
 import ctypes
 import errno
+import fcntl
 import mmap
 import os
 import re
@@ -158,6 +159,14 @@ def system_calls():
         mmap.mmap(-1, 4096).close()
         return True
 
+    def larger_pipe():
+        ends = os.pipe()
+        try:
+            return fcntl.fcntl(ends[0], fcntl.F_SETPIPE_SZ, 1024 * 1024) == 1024 * 1024
+        finally:
+            for fd in ends:
+                os.close(fd)
+
     def second_process():
         pid = os.fork()
         if pid == 0:
@@ -175,6 +184,8 @@ def system_calls():
         "multipath tcp socket": attempt(make, socket.AF_INET, socket.SOCK_STREAM, 262),
         "datagram socket pair": attempt(pair, socket.SOCK_DGRAM),
         "packet socket pair": attempt(pair, socket.SOCK_SEQPACKET),
+        "larger pipe": attempt(larger_pipe),
+        "terminal": attempt(lambda: [os.close(fd) for fd in os.openpty()]),
         "second process": attempt(second_process),
         "run a program": attempt(lambda: subprocess.run([sys.executable, "-c", ""]).returncode == 0),
     }
@@ -192,7 +203,7 @@ HARMLESS = {
     "mq_open": (0, 0, 0, 0), "add_key": (0, 0, 0, 0, 0), "request_key": (0, 0, 0, 0), "keyctl": (-1, 0, 0, 0, 0),
     "bpf": (-1, 0, 0), "perf_event_open": (0, 0, 0, 0, -1), "userfaultfd": (5,), "unshare": (0,), "setns": (-1, 0),
     "mount": (0, 0, 0, 0, 0), "umount2": (0, -1), "clone3": (0, 0),
-    "socket": (1, 5, 0), "socketpair": (1, 2, 0, 0), "mmap": (0, 4096, 3, 0x21, -1, 0),
+    "fcntl": (-1, 1031, 0), "socket": (1, 5, 0), "socketpair": (1, 2, 0, 0), "mmap": (0, 4096, 3, 0x21, -1, 0),
 }
 
 

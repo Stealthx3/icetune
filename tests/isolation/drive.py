@@ -123,7 +123,7 @@ check("gateway: a wrong token is refused", hostile.ask("gateway", port=port, tok
 
 # 2. Between connectors
 state = hostile.ask("state")
-directories = [f"/scratch/{uid}" for uid in range(20000, 20032) if uid != hostile.uid]
+directories = [f"/scratch/{uid}/own" for uid in range(20000, 20032) if uid != hostile.uid]
 check("control: it sees other processes to try", hostile.ask("processes") >= 2, "the launcher and the victim")
 refused("launcher", hostile.ask("launcher"), control["launcher"])
 refused("other connector", hostile.ask("peers", marker=SECRET, directories=directories), control["peers"])
@@ -149,7 +149,7 @@ check("no new privileges, filter on", state["no_new_privs"] == "1" and state["se
 uid = str(hostile.uid)
 check("one user, one group", state["uids"] == [uid] * 4 and state["gids"] == [uid] * 4 and not state["groups"])
 refused("rights", state["regained"], json.loads(os.environ["CONTROL_ROOT"]))
-check("only its own scratch is writable", state["writable"] == [f"/scratch/{uid}"], ", ".join(state["writable"]))
+check("only its own scratch is writable", state["writable"] == [f"/scratch/{uid}/own"], ", ".join(state["writable"]))
 # The listing itself opens one descriptor, which is closed again when it is checked.
 check("no inherited descriptors", state["descriptors"] == [0, 1, 2, 3], str(state["descriptors"]))
 refused("system call", hostile.ask("calls"), control["calls"])
@@ -170,6 +170,8 @@ for bad in ({"entry": "../x:y"}, {"instance": "../x"}, {"memory_mb": 100000}, {"
         check(f"control socket: {bad} refused", False)
     except LauncherError as err:
         check(f"control socket: {bad} refused", True, str(err))
+
+check("lowest priority", state["nice"] == 19, str(state["nice"]))
 
 # 4. Secrets
 text = json.dumps([state["environment"], state["command line"]])
@@ -227,6 +229,24 @@ with scenario("reused slot, as many files as it can make"):
     launcher.stop("hostile")
     found = reuse(hostile.uid)
     check("reused slot: clean after as many files as it can make", found == CLEAN, str(found))
+
+with scenario("two connectors that work together"):
+    opener, planter = (Connector(launcher, name, "hostile") for name in ("opener", "planter"))
+    path = opener.ask("open up")
+    check("a partner can't put files into an opened folder", not planter.ask("plant", path=path), path)
+    launcher.stop("opener")
+    found = reuse(opener.uid)
+    check("reused slot: clean after a partner's files", found == CLEAN, str(found))
+    launcher.stop("planter")
+with scenario("out-of-memory score"):
+    hostile = Connector(launcher, "scorer", "hostile")
+    check("control: a connector can lower its own score", hostile.ask("lower score") == 499)
+    reason = ended(launcher, "scorer")
+    check("lowering it ends the connector", reason == "oom-score", reason)
+with scenario("crash handler"):
+    hostile = Connector(launcher, "segfault", "hostile")
+    hostile.channel.sendall(wire.message({"op": "segfault"}))
+    check("a segmentation fault ends the instance", ended(launcher, "segfault") == "exited")
 
 broken = Connector(launcher, "broken", "crash")
 try:

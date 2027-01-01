@@ -13,7 +13,9 @@ uname -r
 # Something that listens on the Docker host, for the bridge-address probe.
 python3 -m http.server 18999 --bind 0.0.0.0 --directory "$(mktemp -d)" >/dev/null 2>&1 &
 host_listener=$!
+pattern=$(cat /proc/sys/kernel/core_pattern)
 finish() {
+  sudo sysctl -q -w "kernel.core_pattern=$pattern" || true
   kill "$host_listener" 2>/dev/null || true
   docker compose logs runner | grep -v next- | tail -30
   docker compose --profile control down -t 2 -v >/dev/null 2>&1 || true
@@ -68,12 +70,24 @@ UNFILTERED_ROOT=$(unfiltered --cap-add ALL --security-opt apparmor=unconfined)
 echo "positive control: $CONTROL"
 echo "positive control as root: $CONTROL_ROOT"
 
+# A crash handler on the host, as many distributions have: it would get a copy of a crashed connector's memory.
+dump=$(mktemp -d)/core
+sudo sysctl -q -w "kernel.core_pattern=|$(command -v tee) $dump"
+crashed() { for _ in 1 2 3 4 5 6; do [ -s "$dump" ] && break; sleep 0.5; done; sudo test -s "$dump"; }
+docker run --rm --ulimit core=0 -v "$(cd ../.. && pwd):/work:ro" python:3.13-slim \
+  python /work/tests/isolation/control.py segfault >/dev/null 2>&1 || true
+
 status=0
+if crashed; then echo "ok   control: the host's crash handler gets an ordinary container's memory, without a core limit too"
+else echo "FAIL control: the host's crash handler got nothing"; status=1; fi
+sudo rm -f "$dump"
 timeout 420 docker compose exec -T -e TARGETS="$TARGETS" -e CONTROL="$CONTROL" -e CONTROL_ROOT="$CONTROL_ROOT" \
   -e SYSCALLS="$SYSCALLS" -e UNFILTERED_USER="$UNFILTERED_USER" -e UNFILTERED_ROOT="$UNFILTERED_ROOT" icetune \
   python tests/isolation/drive.py || status=1
 
 timeout 120 docker compose exec -T -e PYTHONPATH=/work/src:/deps icetune python tests/isolation/runtime.py || status=1
+if crashed; then echo "FAIL a crashed connector's memory went to the host's crash handler"; status=1
+else echo "ok   a crashed connector's memory doesn't go to the host's crash handler"; fi
 
 expect() { # expect NAME PATTERN COMMAND...: the command's output must match the pattern (extended regular expression)
   local name=$1 pattern=$2 out

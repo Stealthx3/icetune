@@ -67,3 +67,6 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
 - **2026-12-31** · decision · session (owner may veto) · IceTune starts no more connectors than the runner's memory
   holds: each counts with its manifest's `memory_mb` — _why:_ when the container runs full, the kernel may end an honest
   connector
+- **2026-12-31** · decision · coordinating session (owner may veto) · Accepted as a limit: two connectors that want to
+  can pass each other data (`docs/RUNNER.md` lists the ways) — _why:_ hiding processes from each other needs
+  `SYS_ADMIN` in the launcher, and would close only some of the ways
