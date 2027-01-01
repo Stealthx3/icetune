@@ -23,7 +23,7 @@ for _ in $(seq 1 3000); do
   memory=$(cat "/sys/fs/cgroup/system.slice/docker-$id.scope/memory.peak" 2>/dev/null || echo 0)
   if [ "$now" != "$last" ]; then echo "$(echo "$(date +%s.%N) - $began" | bc) s: $now"; last=$now; fi
   case $now in healthy*) break;; esac
-  [ "$(echo "$(date +%s) - ${began%.*} > 400" | bc)" = 1 ] && break
+  [ "$(echo "$(date +%s) - ${began%.*} > 420" | bc)" = 1 ] && break
   sleep 0.2
 done
 echo "disk $1 MB/s: at most $most MB in the data folder, $((memory / 1048576)) MB of memory"

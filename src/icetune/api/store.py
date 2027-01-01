@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 logger = logging.getLogger("icetune.data")
+clock = time.monotonic
 
 CLOSE = 5  # seconds for the running job when IceTune ends
 SCOPES = ("catalogue", "stream", "download", "record", "import")
@@ -35,6 +36,8 @@ VERSION = 3
 # The register's size. An ordinary entry takes about 700 bytes.
 MAX_ENTRIES, SLACK = 1_000_000, 20_000  # room is made above the first, and above both nothing new comes in
 MAX_BYTES = 2 * 1024 ** 3
+EVERY = 5  # seconds between two lines in the log while tables change
+ROOM = 4  # how many times a file's size its change needs at most, the copy included (docs/ADMIN.md)
 PIECE = 500  # entries removed at once, so that other jobs get in between
 
 
@@ -80,13 +83,20 @@ def _connect(path: Path, schema: str, upgrades: dict) -> sqlite3.Connection:
         if version == VERSION:
             run(db, schema)
             return db
-        with at_once(db):
+        if version:
+            # SQLite sorts new indexes in files. Its own choice, /tmp, holds only 16 MB in the container
+            os.environ["SQLITE_TMPDIR"] = str(path.parent)
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        with at_once(db), Progress(db, path) as progress:
             version, = db.execute("PRAGMA user_version").fetchone()  # the terminal's commands may have been first
             if 0 < version < VERSION:
-                copy(path, version)
+                progress.at("making a copy")
+                copy(path, version, progress)
             for old in range(version, VERSION) if version else ():
                 change = upgrades.get(old, "")
-                change(db) if callable(change) else run(db, change)
+                change(db, progress) if callable(change) else run(db, change)
+            if version:
+                progress.at("making its indexes")
             run(db, schema)
             db.execute(f"PRAGMA user_version = {VERSION}")
     except BaseException:
@@ -95,18 +105,58 @@ def _connect(path: Path, schema: str, upgrades: dict) -> sqlite3.Connection:
     return db
 
 
-def copy(path: Path, version: int):
+class Progress:
+    """Says in the log how far a change of the tables is. With many entries it takes minutes, and somebody who sees
+    nothing would end IceTune half-way."""
+
+    def __init__(self, db: sqlite3.Connection, path: Path):
+        self.db, self.name, self.step = db, path.name, None
+
+    def __enter__(self):
+        self.began = self.said = clock()
+        self.db.set_progress_handler(self.still, 1_000_000)  # also during one long statement
+        return self
+
+    def __exit__(self, kind, *_):
+        self.db.set_progress_handler(None, 0)
+        if self.step and not kind:
+            logger.info("%s is ready, after %.0f seconds", self.name, clock() - self.began)
+
+    def at(self, step: str):
+        if not self.step:
+            logger.info("%s changes for this version of IceTune. Please let it finish", self.name)
+        self.step, self.part = step, ""
+
+    def done(self, done: int, total: int):
+        self.part = f", {100 * done // max(total, 1)} %"
+        self.still()
+
+    def still(self):
+        if self.step and clock() - self.said >= EVERY:
+            self.said = clock()
+            logger.info("%s: %s%s", self.name, self.step, self.part)
+
+
+def copy(path: Path, version: int, progress: Progress):
     """Keeps the file as it is beside it, before its tables change: an older IceTune can't read the new ones. Nobody
     writes meanwhile, because the caller holds the file."""
     kept, new = Path(f"{path}.version-{version}"), Path(f"{path}.version-{version}.new")
-    size = sum(file.stat().st_size for file in (path, Path(f"{path}-wal")) if file.exists())
+    log = Path(f"{path}-wal")
+    more = log.stat().st_size if log.exists() else 0
+    now = path.stat()
+    size = now.st_size + more
     try:
         new.unlink(missing_ok=True)
-        if shutil.disk_usage(path.parent).free < 3 * size:  # the copy, and the change itself
-            raise OSError(f"the disk has too little room; it needs {3 * size // 1024 ** 2 + 1} MB")
+        # A try before this one may have made the copy already. Nothing has changed since if the file is no younger.
+        made = not more and kept.exists() and (kept.stat().st_mtime_ns, kept.stat().st_size) > (now.st_mtime_ns, 0)
+        need = ROOM * size - (size if made else 0)
+        if shutil.disk_usage(path.parent).free < need:  # the copy, and the change itself
+            raise OSError(f"the disk has too little room; it needs {need // 1024 ** 2 + 1} MB")
+        if made:
+            return
         os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         with contextlib.closing(sqlite3.connect(path)) as source, contextlib.closing(sqlite3.connect(new)) as target:
-            source.backup(target)
+            source.backup(target, pages=2000, progress=lambda _, left, pages: progress.done(pages - left, pages))
         for file in (new, path.parent):
             at = os.open(file, os.O_RDONLY)
             try:
@@ -349,17 +399,22 @@ class Register(Store):
 
     def __init__(self, folder: Path, connectors: dict[str, str] | None = None):
         """`connectors` are the instances' now. Entries from before version 3 get them."""
-        def to_3(db):
+        def to_3(db, progress):
             run(db, """
                 ALTER TABLE items ADD COLUMN connector TEXT NOT NULL DEFAULT '';
                 ALTER TABLE items ADD COLUMN art TEXT;
                 ALTER TABLE items ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE items ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
-                ALTER TABLE art ADD COLUMN connector TEXT NOT NULL DEFAULT '';
-                UPDATE items SET kept = 1, art = json_extract(item, '$.art')""")
-            for table in ("items", "art"):
-                db.executemany(f"UPDATE {table} SET connector = ? WHERE instance = ?",
-                               [(connector, instance) for instance, connector in (connectors or {}).items()])
+                ALTER TABLE art ADD COLUMN connector TEXT NOT NULL DEFAULT ''""")
+            progress.at("changing its entries")
+            whose = json.dumps(connectors or {})
+            of = "connector = coalesce((SELECT value FROM json_each(:whose) WHERE key = instance), '')"
+            db.execute(f"UPDATE art SET {of}", {"whose": whose})
+            last = db.execute("SELECT max(rowid) FROM items").fetchone()[0] or 0
+            for at in range(0, last, 10_000):
+                db.execute(f"UPDATE items SET kept = 1, art = json_extract(item, '$.art'), {of} "
+                           "WHERE rowid > :at AND rowid <= :at + 10000", {"whose": whose, "at": at})
+                progress.done(at, last)
 
         super().__init__(connect(folder / "register.db", """
             CREATE TABLE IF NOT EXISTS items (
