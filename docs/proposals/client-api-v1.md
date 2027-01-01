@@ -35,7 +35,7 @@ Milestones fill it in:
 ## Revision 7: limits an app can meet
 
 - **32 open audio responses for each client,** on top of 4 for each stream URL. At that limit IceTune ends the one whose
-  listener has taken nothing for longest, if that is at least a minute, and otherwise answers 429. _Why:_ players that
+  listener is slowest, if it takes nothing or less than 256 KiB in a minute, and otherwise answers 429. _Why:_ players that
   were left paused would lock the client out for up to a day.
 - **Malformed requests** and an unknown `Expect` header get 400 `invalid-request`, as a problem document.
 

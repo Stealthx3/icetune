@@ -12,7 +12,7 @@ x-common: &common
 services:
   icetune:
     <<: *common
-    build: .
+    build: {context: ., args: {ICETUNE_COMMIT: "${ICETUNE_COMMIT:-unknown}"}}
     ports: ["127.0.0.1:${ICETUNE_PORT:-8740}:8740"]  # this computer only; see docs/IMAGE.md before opening it
     volumes: ["data:/data", "extensions:/extensions", "control:/run/icetune:ro"]
     tmpfs: ["/tmp:size=16m,nosuid,nodev,noexec"]

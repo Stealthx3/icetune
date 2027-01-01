@@ -23,6 +23,7 @@ TOO_OPEN = {
     "processes that may gain rights": ("security_opt: !override []", "security_opt: add no-new-privileges"),
     "a network": ("network_mode: bridge", "network_mode"),
     "a writable root": ("read_only: false", "read_only"),
+    "another writable place": ('tmpfs: ["/tmp"]', "volumes/tmpfs"),
     "a start without root": ('user: "10001:10001"', "user"),
 }
 NOTICE = "/usr/share/licenses/icetune/THIRD-PARTY-NOTICES.txt"
@@ -181,20 +182,42 @@ def refusing(token):
 
 
 def data_folders():
-    """Data folders IceTune can't use are named, and left alone."""
-    image, volume = os.environ["ICETUNE_IMAGE"], "icetune-image-test_newer"
-    with tempfile.TemporaryDirectory() as folder:
-        done = subprocess.run(["docker", "run", "--rm", "-v", f"{folder}:/data", image], capture_output=True, text=True)
-        check("names a data folder that isn't its own", done.returncode == 1 and "wrong setting: the data folder /data"
-              in done.stderr and not os.listdir(folder), done.stderr)
-    once = ["docker", "run", "--rm", "-v", f"{volume}:/data", image]
+    """IceTune names data it can't use and leaves it alone. It doesn't end, which would only make Docker start it again,
+    and goes on by itself when that is put right."""
+    image, name, volume = os.environ["ICETUNE_IMAGE"], "icetune-image-test-data", "icetune-image-test_odd"
+    with_volume = ["--rm", "-v", f"{volume}:/data"]
+
+    def says(what, options, wanted):
+        run("docker", "run", "-d", "--name", name, "--restart", "unless-stopped", *options, image)
+        end, log = time.monotonic() + 15, ""
+        while wanted not in log and time.monotonic() < end:
+            time.sleep(0.25)
+            log = subprocess.run(["docker", "logs", name], capture_output=True, text=True).stderr
+        restarts = run("docker", "inspect", "-f", "{{.State.Running}} {{.RestartCount}}", name).decode().strip()
+        check(what, wanted in log and "Traceback" not in log and restarts == "true 0", (restarts, log))
+
     try:
-        run(*once, "python", "-c",
+        with tempfile.TemporaryDirectory() as folder:
+            says("names a data folder that isn't its own", ["-v", f"{folder}:/data"],
+                 "the data folder /data must exist")
+            check("and leaves it alone", not os.listdir(folder))
+            run("docker", "rm", "-f", name)
+        run("docker", "run", *with_volume, image, "python", "-c",
             "import sqlite3; sqlite3.connect('/data/config.db').execute('PRAGMA user_version = 99')")
-        done = subprocess.run(once, capture_output=True, text=True)
-        check("leaves the data of a newer version alone", done.returncode == 1 and "newer version" in done.stderr,
-              done.stderr)
+        says("leaves the data of a newer version alone", with_volume[1:], "newer version")
+        run("docker", "rm", "-f", name)
+        run("docker", "volume", "rm", volume)
+        run("docker", "run", "--user", "0:0", *with_volume, image, "python", "-c",
+            "import sqlite3; sqlite3.connect('/data/config.db').execute('PRAGMA user_version = 1')")
+        says("names a data file that isn't its own", with_volume[1:], "/data/config.db must belong to user 10001")
+        run("docker", "run", "--user", "0:0", *with_volume, image, "chown", "10001:10001", "/data/config.db")
+        end = time.monotonic() + 30
+        while b"serving on port" not in (log := subprocess.run(
+                ["docker", "logs", name], capture_output=True).stderr) and time.monotonic() < end:
+            time.sleep(0.5)
+        check("and goes on once it is", b"serving on port" in log, log)
     finally:
+        run("docker", "rm", "-f", name, fine=False)
         run("docker", "volume", "rm", volume, fine=False)
 
 
@@ -214,13 +237,21 @@ print(json.dumps({{
     listed = set(notice.split("=" * 100)[0].splitlines())
     parts = [*found["debian"], *found["python"], found["version"]]
     missing = [p for p in parts if not any(line == f"  {p}" or line.startswith(f"  {p} (") for line in listed)]
-    check(f"the notice names all {len(parts)} packages", len(parts) > 80 and not missing, missing)
+    check(f"the notice names all {len(parts)} packages", len(parts) > 70 and not missing, missing)
     for name in ("libyaml", "pyo3", "Rust's standard library"):
         check(f"the notice names {name}, which is compiled in", any(line.startswith(f"  {name}") for line in listed))
     for text in ("Mozilla Public License Version 2.0", "GNU GENERAL PUBLIC LICENSE",
                  "GNU LESSER GENERAL PUBLIC LICENSE", "Apache License", "PYTHON SOFTWARE FOUNDATION LICENSE",
                  "Permission is hereby granted, free of charge"):
         check(f"the notice holds the text: {text}", text in notice)
+    labels = json.loads(run("docker", "image", "inspect", "-f", "{{json .Config.Labels}}", os.environ["ICETUNE_IMAGE"]))
+    version, commit = (labels[f"org.opencontainers.image.{name}"] for name in ("version", "revision"))
+    check("the notice and the labels name the version and the commit", commit == os.environ["ICETUNE_COMMIT"]
+          and f"Version: {version}\nCommit:  {commit}\n" in notice, labels)
+    sources = inside("icetune", "print(open('/usr/share/licenses/icetune/SOURCES.txt').read())").splitlines()
+    check(f"{len(sources)} source packages are listed for a release", len(sources) > 30 and all(
+        any(s.startswith(start) for s in sources) for start in ("debian glibc ", "pypi publicsuffixlist ")), sources)
+    check("no apt, and nothing that only it needs", not {"apt", "sqv"} & {p.split()[0] for p in found["debian"]})
     check("IceTune's own licence is there", found["own"] > 30_000)
     check("no program runs with another user's rights", not found["rights"], found["rights"])
     check("no pip, and nothing left from building", not found["pip"] and not found["tmp"], found["tmp"])

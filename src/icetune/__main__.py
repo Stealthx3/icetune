@@ -12,6 +12,7 @@ A change to clients counts at once, one to instances after a restart. Settings c
 """
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -23,12 +24,13 @@ from pathlib import Path
 from aiohttp import web
 
 from icetune.api.server import Api, Runner
-from icetune.api.store import SCOPES, Config, NewerFile, Register
+from icetune.api.store import SCOPES, Config, DataError, Register
 from icetune.runner.launcher import CONTROL, INSTANCE
 from icetune.runtime import settings
 from icetune.runtime.supervisor import Supervisor, built_in
 
 logger = logging.getLogger("icetune")
+RETRY = 10  # seconds until a data folder that can't be used is looked at again
 
 
 def start_instances(config: Config, supervisor: Supervisor):
@@ -47,12 +49,34 @@ def start_instances(config: Config, supervisor: Supervisor):
         supervisor.add_unable(wanted.id, wanted.connector, manifest, title, problem)
 
 
+async def open_data(data: Path, stop: asyncio.Event) -> tuple[Config, Register] | None:
+    """The databases, as soon as they can be used; None when IceTune is to stop before. Ending instead would make Docker
+    start the container over and over, with the reason between all the other lines."""
+    said = None
+    while not stop.is_set():
+        config = None
+        try:
+            config = Config(data)
+            return config, Register(data)
+        except DataError as err:
+            if config:
+                config.close()
+            if str(err) != said:
+                said = str(err)
+                logger.error("not serving: %s. Trying again every %d seconds", said, RETRY)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), RETRY)
+    return None
+
+
 async def serve(data: Path, extensions: Path, address: str | None, port: int, control: str = CONTROL, ready=None):
     """Serve until SIGTERM or SIGINT. `ready`, a future, gets the port."""
     stop, loop = asyncio.Event(), asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(number, stop.set)
-    config, register = Config(data), Register(data)
+    if not (opened := await open_data(data, stop)):
+        return
+    config, register = opened
     try:
         async with Supervisor(extensions, control) as supervisor:
             start_instances(config, supervisor)
@@ -129,19 +153,14 @@ def main(argv=None):
     args = parser().parse_args(argv)
     os.umask(0o077)  # the databases are nobody else's business
     data = Path(os.environ.get("ICETUNE_DATA", "/data"))
-    if not os.access(data, os.W_OK | os.X_OK):
-        sys.exit(f"wrong setting: the data folder {data} must exist and belong to user {os.getuid()}, who runs IceTune")
     if not args.command:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-        try:
-            asyncio.run(serve(data, Path(os.environ.get("ICETUNE_EXTENSIONS", "/extensions")),
-                              os.environ.get("ICETUNE_ADDRESS") or None, int(os.environ.get("ICETUNE_PORT", "8740"))))
-        except NewerFile as err:
-            sys.exit(str(err))
+        asyncio.run(serve(data, Path(os.environ.get("ICETUNE_EXTENSIONS", "/extensions")),
+                          os.environ.get("ICETUNE_ADDRESS") or None, int(os.environ.get("ICETUNE_PORT", "8740"))))
         return
     try:
         config = Config(data)
-    except NewerFile as err:
+    except DataError as err:
         sys.exit(str(err))
     try:
         (change_clients if args.command == "client" else change_instances)(config, args)

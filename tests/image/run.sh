@@ -9,7 +9,9 @@ if [ -z "${GITHUB_ACTIONS:-}" ] && [ "$(hostname)" != lab-icetune-main ]; then
   exit 1
 fi
 export ICETUNE_IMAGE=icetune:test ICETUNE_PORT=18740
-docker build --tag "$ICETUNE_IMAGE" .
+ICETUNE_COMMIT=$(git rev-parse HEAD)
+export ICETUNE_COMMIT
+docker build --tag "$ICETUNE_IMAGE" --build-arg "ICETUNE_COMMIT=$ICETUNE_COMMIT" .
 docker image inspect -f '{{.Architecture}}, {{.Size}} bytes, {{len .RootFS.Layers}} layer' "$ICETUNE_IMAGE"
 finish() {
   docker compose -p icetune-image-test logs --no-color --tail 40 || true

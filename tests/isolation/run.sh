@@ -129,6 +129,8 @@ expect "refuses to do without Docker's own filter" "wrong setting: security_opt:
 SCRATCH="" expect "refuses a missing scratch mount" "wrong setting: tmpfs" launch none
 SCRATCH="--tmpfs /scratch:size=64m" expect "refuses a scratch mount without a limit on files" \
   "wrong setting: tmpfs: .*nr_inodes" launch none
+expect "refuses another writable place" "wrong setting: volumes/tmpfs: .*these are: /run, /tmp$" \
+  launch none --tmpfs /tmp --tmpfs /run
 expect "refuses another start user" "wrong setting: user" launch none --user 10001:10001
 
 runner=$(docker compose ps -q runner)

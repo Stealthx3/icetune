@@ -27,7 +27,7 @@ IDLE = 30 * 60
 LIFE = 24 * 3600
 MAX_OPEN = 4  # responses at once for one address
 MAX_OPEN_CLIENT = 32  # and for all addresses of one client
-STALLED = 60  # seconds without the listener taking anything, after which a response makes room for a new one
+STALLED = 60  # seconds for one piece of at most CHUNK, after which a response makes room for a new one
 MAX_STREAMS = 1000  # addresses for each client; the one unused for longest goes first
 FIRST_BYTE = 25
 CHUNK = 256 * 1024
@@ -53,7 +53,7 @@ def source_format(format: sdk.Format) -> str:
 @dataclass(eq=False)
 class Response:
     transport: object
-    waiting: float | None = None  # since when the listener hasn't taken what was sent
+    waiting: float | None = None  # since when a piece of at most CHUNK is waiting for the listener to take it
 
 
 @dataclass(eq=False)
@@ -128,8 +128,9 @@ class Streams:
 
     @staticmethod
     def make_room(responses: set[Response]):
-        """End the response whose listener has taken nothing for longest. Players that were left paused would otherwise
-        lock their client out until their addresses end. One that goes on later resolves again."""
+        """End the response whose listener has needed longest for one piece, by taking nothing or very little. Players
+        that were left paused would otherwise lock their client out until their addresses end. One that goes on later
+        asks again or resolves again."""
         stalled = [r for r in responses if r.waiting is not None and clock() - r.waiting >= STALLED]
         if not stalled:
             raise Problem("rate-limited", f"{MAX_OPEN_CLIENT} responses are open for this client")

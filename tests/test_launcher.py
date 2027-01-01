@@ -139,3 +139,25 @@ def test_the_next_try_to_end_a_process_comes_after_a_pause(launcher, monkeypatch
     launcher.close_slot(connector)
     assert connector.retry == now[0] + module.RETRY
     assert not launcher.free and launcher.closing == {20005: connector}
+
+
+def test_writable_places_that_connectors_could_share():
+    mounts = """\
+1 0 0:50 / / ro,relatime - overlay overlay rw,lowerdir=/a
+2 1 0:51 / /proc rw,nosuid - proc proc rw
+3 1 0:52 / /dev rw,nosuid - tmpfs tmpfs rw,size=65536k
+4 3 0:53 / /dev/shm rw - tmpfs shm rw
+5 1 0:54 / /sys ro,nosuid - sysfs sysfs ro
+6 1 0:55 / /scratch rw - tmpfs tmpfs rw,size=65536k
+7 1 0:56 / /run/icetune rw shared:5 - tmpfs tmpfs rw
+8 1 8:1 /etc/hosts /etc/hosts ro - ext4 /dev/sda1 rw
+9 2 0:57 / /proc/kcore rw - tmpfs tmpfs rw
+"""
+    assert module.unexpected_places(mounts) == []
+    mounts += """\
+10 1 0:58 / /var/tmp rw shared:6 master:1 - tmpfs tmpfs rw
+11 1 8:1 /x /my\\040music rw - ext4 /dev/sda1 rw
+12 1 8:1 /y /data rw - ext4 /dev/sda1 ro
+13 3 0:59 / /dev/other rw - tmpfs tmpfs rw
+"""
+    assert module.unexpected_places(mounts) == ["/dev/other", "/my\\040music", "/var/tmp"]

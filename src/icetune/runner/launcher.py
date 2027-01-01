@@ -36,6 +36,8 @@ CONTROL_DIR = "/run/icetune/runner"
 CONTROL = CONTROL_DIR + "/control.sock"
 GATEWAY = ("127.0.0.1", 8081)
 SCRATCH = "/scratch"
+# Docker makes the ones in /dev itself; the launcher closes those that anyone could write to (`prepare`).
+NEEDED_PLACES = {SCRATCH, "/run/icetune", "/proc", "/dev", "/dev/shm", "/dev/mqueue", "/dev/pts"}
 FIRST_UID, SLOTS = 20000, 32
 RIGHTS = (1 << 5) | (1 << 6) | (1 << 7)  # CAP_KILL, CAP_SETGID, CAP_SETUID
 TICK = 0.25
@@ -78,6 +80,19 @@ def container_memory():
     return int(limit) // (1024 * 1024) if limit.isdigit() else None
 
 
+def unexpected_places(mounts: str) -> list[str]:
+    """Writable mounts, from the text of /proc/self/mountinfo, that the runner doesn't need. Connectors could leave each
+    other files there, outside every limit. Podman adds some to a read-only container on its own."""
+    found = []
+    for line in mounts.splitlines():
+        mount, _, filesystem = line.partition(" - ")
+        path, options = mount.split()[4:6]
+        read_only = "ro" in options.split(",") or "ro" in filesystem.split()[2].split(",")
+        if not read_only and path not in NEEDED_PLACES and not path.startswith("/proc/"):
+            found.append(path)
+    return sorted(found)
+
+
 def check_setup():
     """Refuse to run in a container that isn't as closed as the isolation relies on."""
     own = status()
@@ -100,6 +115,9 @@ def check_setup():
         raise SetupError(f"platform: no system-call filter for {os.uname().machine}; use x86_64 or aarch64")
     if not os.path.ismount(SCRATCH) or os.stat(SCRATCH).st_uid != 0:
         raise SetupError(f"tmpfs: mount one at {SCRATCH}, owned by root")
+    if places := unexpected_places(read("/proc/self/mountinfo")):
+        raise SetupError(f"volumes/tmpfs: nothing but {SCRATCH} and /run/icetune may be writable, and these are: "
+                         f"{', '.join(places)}")
     if not 0 < os.statvfs(SCRATCH).f_files <= MAX_SCRATCH_FILES:
         raise SetupError(f"tmpfs: limit the number of files in {SCRATCH} with nr_inodes, such as nr_inodes=4096")
 

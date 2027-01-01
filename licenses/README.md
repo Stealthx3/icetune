@@ -7,6 +7,7 @@ ship their licence. These texts are for parts that are compiled into another pac
 | --- | --- | --- |
 | `libyaml.txt` | libyaml, compiled into PyYAML | `License` of libyaml |
 | `rust/<crate>-<version>.txt` | Rust crates compiled into `rpds-py`, as its own parts list names them | the crate's package; the MIT text where there is a choice |
+| `debian/<source>-<version>.txt` | what Debian says it compiled into one of its packages from another (none now) | that source package's `debian/copyright` |
 | `rust/std.txt` | Rust's standard library, compiled in as well | `LICENSE-MIT` of Rust |
 
 Python's own text isn't here: the `Dockerfile` fetches it from the CPython release, fixed by its hash.

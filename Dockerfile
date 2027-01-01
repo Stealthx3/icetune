@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # IceTune's image: IceTune itself and the connector runner (compose.yaml starts both). docs/IMAGE.md says what is in it.
+ARG ICETUNE_VERSION=0.1.0
+ARG ICETUNE_COMMIT=unknown
+
 # The base is fixed by digest, for every architecture at once. Raise it with each release, together with
 # the address of Python's licence text below; the isolation test takes its base from this line.
 FROM python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS base
@@ -11,8 +14,11 @@ RUN pip install --quiet --disable-pip-version-check --no-cache-dir --no-deps --r
  && rm -rf /packages/bin
 
 FROM base AS assembled
-# Nothing is installed in a running container, so pip goes, and so does every program that runs as root for others.
-RUN rm -rf /usr/local/bin/pip* /usr/local/lib/python3.13/ensurepip /usr/local/lib/python3.13/site-packages/* \
+# Nothing is installed in a running container, so apt goes with what only it needs, and pip. So does every program that
+# runs as root for others.
+RUN dpkg --purge apt libapt-pkg7.0 sqv debian-archive-keyring libhogweed6t64 libnettle8t64 libseccomp2 \
+ && rm -rf /etc/apt /var/lib/apt \
+ && rm -rf /usr/local/bin/pip* /usr/local/lib/python3.13/ensurepip /usr/local/lib/python3.13/site-packages/* \
  && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
  && groupadd --gid 10001 icetune \
  && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /data --shell /usr/sbin/nologin icetune \
@@ -29,7 +35,8 @@ ADD --checksum=sha256:952ac05720d7f1dcb63589b35eb0931b1442eb250230a4ad31198eddf0
     https://raw.githubusercontent.com/python/cpython/v3.13.18/Doc/license.rst /tmp/build/licenses/python-3.13.18.rst
 COPY scripts/notices.py /tmp/build/
 # Compiled now, because nothing can be written later and every connector's process starts Python anew.
-RUN python -I /tmp/build/notices.py /tmp/build/licenses /usr/share/licenses/icetune/THIRD-PARTY-NOTICES.txt \
+ARG ICETUNE_VERSION ICETUNE_COMMIT
+RUN python -I /tmp/build/notices.py /tmp/build/licenses /usr/share/licenses/icetune "$ICETUNE_VERSION" "$ICETUNE_COMMIT" \
  && rm -rf /tmp/build /var/log/* /var/cache/* \
  && python -m compileall -q -j 0 --invalidation-mode unchecked-hash /usr/local/lib/python3.13
 
@@ -38,7 +45,10 @@ FROM scratch
 COPY --from=assembled / /
 ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
     LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ARG ICETUNE_VERSION ICETUNE_COMMIT
 LABEL org.opencontainers.image.title="IceTune" \
+      org.opencontainers.image.version="$ICETUNE_VERSION" \
+      org.opencontainers.image.revision="$ICETUNE_COMMIT" \
       org.opencontainers.image.description="Self-hosted audio streaming aggregator" \
       org.opencontainers.image.source="https://github.com/Stealthx3/icetune" \
       org.opencontainers.image.licenses="GPL-3.0-or-later"
