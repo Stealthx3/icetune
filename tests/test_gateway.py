@@ -70,7 +70,7 @@ class World:
                 if callable(page):
                     await page(writer)
                     break
-                writer.write(page)
+                writer.write(page[: page.index(b"\r\n\r\n") + 4] if method == "HEAD" else page)
                 await writer.drain()
         writer.close()
 
@@ -415,12 +415,14 @@ def test_from_https_to_http(world):
 def test_an_answer_is_cut_at_its_limit(world):
     async def test(it):
         size = gateway.MAX_FETCHED
-        it.pages["/fits"], it.pages["/over"] = answer(b"x" * size), answer(b"x" * (size + 1))
+        it.pages["/fits"], it.pages["/over"] = answer(b"x" * size), answer(b"x" * (size * 2))
         assert len((await it.fetch(API + "/fits"))[1]) == size
         before = it.served
         await it.refused(API + "/over", match="over 2 MiB", text="the answer is over 2 MiB")
         await it.fetch()
         assert it.served == before + 1  # the connection with the rest in it isn't used again
+        it.pages["/over"] = answer(b"x" * (size + 1))
+        await it.refused(API + "/over", text="the answer is over 2 MiB")
 
     world(test)
 

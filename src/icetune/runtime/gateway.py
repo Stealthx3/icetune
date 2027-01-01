@@ -350,7 +350,8 @@ class Line(AbstractResolver):
     async def _send(self, method, at: urls.Address, headers, body, unpack) -> aiohttp.ClientResponse:
         # Built from the parts that were checked, so that nobody can read the text differently.
         port = None if at.port == urls.DEFAULT_PORTS[at.scheme] else at.port
-        address = URL.build(scheme=at.scheme, host=at.host, port=port, path=at.path, query_string=at.query,
+        host = f"[{at.host}]" if ":" in at.host else at.host
+        address = URL.build(scheme=at.scheme, host=host, port=port, path=at.path, query_string=at.query,
                             encoded=True)
         try:
             response = await self.session().request(
