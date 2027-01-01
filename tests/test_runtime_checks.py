@@ -6,7 +6,7 @@ import os
 import pytest
 
 from icetune import manifest as manifests
-from icetune.runtime import results, settings, urls
+from icetune.runtime import gateway, results, settings, supervisor, urls
 from icetune.runtime.files import MAX_READ, FileError, Folder
 
 
@@ -259,8 +259,9 @@ def test_settings():
     ("https://t0ken@a.example.org/", "https://…@a.example.org/", ("t0ken",), ()),  # pii-scan: allow
     ("https://me:@a.example.org/", "https://…@a.example.org/", ("me",), ()),
     ("https://a.example.org/?api_key=x+y&a=1&b=&c", "https://a.example.org/?api_key=…&a=…&b=&…", (), ("x y", "x+y")),
-    ("https://a.example.org/?api_key=x7+Kp29QmL4", "https://a.example.org/?api_key=…", ("x7 Kp29QmL4", "x7+Kp29QmL4"),
-     ()),
+    ("https://a.example.org/?api_key=x7+Kp29QmL4", "https://a.example.org/?api_key=…", (),
+     ("x7 Kp29QmL4", "x7+Kp29QmL4")),
+    ("https://a.example.org/?key=1&token=ab&pin=123", "https://a.example.org/?key=…&token=…&pin=…", (), ("123",)),
     ("https://a.example.org/?sort_key=artist&token=abc", "https://a.example.org/?sort_key=…&token=…", (),
      ("artist", "abc")),
     ("https://me:caf%E9-pass@a.example.org/", "https://…@a.example.org/",  # pii-scan: allow (no email address)
@@ -274,7 +275,7 @@ def test_settings():
 ])
 def test_what_is_secret_in_an_address(url, shown, certain, possible):
     found = settings.address(url)
-    assert found == settings.Address(shown or url, certain, possible)
+    assert (found.shown, found.certain, found.possible) == (shown or url, certain, possible)
     m = manifest(settings=[{"key": "u", "type": "url", "label": "U"}])
     assert settings.hidden(m, {"u": url}) == ({"u": shown} if shown else {})
     assert settings.secrets(m, {"u": url}) == list(certain)
@@ -283,8 +284,8 @@ def test_what_is_secret_in_an_address(url, shown, certain, possible):
 
 @pytest.mark.parametrize("key", ["x7Kp2-9QmL4-w8Zt1", "ab12cd34", "1234567890", "QmLxTzWqRb"])
 def test_keys_in_a_path_are_hidden(key):
-    assert settings.address(f"https://a.example.org/f/{key}/list.m3u") == settings.Address(
-        "https://a.example.org/f/…/list.m3u", (), (key,))
+    found = settings.address(f"https://a.example.org/f/{key}/list.m3u")
+    assert (found.shown, found.certain, found.possible) == ("https://a.example.org/f/…/list.m3u", (), (key,))
 
 
 def test_an_encoded_password_stays_out_of_logs():
@@ -294,17 +295,25 @@ def test_an_encoded_password_stays_out_of_logs():
         assert redact(f"no {written}!") == "no [secret]!"
 
 
-def test_an_ordinary_word_in_an_address_stops_no_song():
+@pytest.mark.parametrize("entered, returned, fine", [
+    ("https://a.example.org/?sort_key=artist", "http://cdn.example.com/artist/1.mp3", True),
+    ("https://a.example.org/?token=x7Kp29QmL4w8", "https://cdn.example.com/1.mp3?token=x7Kp29QmL4w8", True),
+    ("https://a.example.org/?token=x7Kp29QmL4w8", "http://cdn.example.com/1.mp3?token=x7Kp29QmL4w8", False),
+    ("https://a.example.org/?token=x7Kp29QmL4w8", "http://a.example.org/1.mp3?token=x7Kp29QmL4w8", False),
+    ("http://a.example.org/?token=x7Kp29QmL4w8", "http://cdn.example.com/1.mp3?token=x7Kp29QmL4w8", True),
+    ("https://me:x7Kp29QmL4w8@a.example.org/", "https://cdn.example.com/x7Kp29QmL4w8", False),  # pii-scan: allow
+])
+def test_a_source_s_own_token_in_the_addresses_it_names(entered, returned, fine):
+    """The source gave it out itself, so its entries may carry it, but not from https to http."""
     m = manifest(settings=[{"key": "u", "type": "url", "label": "U"}],
-                 open_hosts={"from": ["content", "setting:u"], "purpose": "P"})
-    for query, fine in (("sort_key=artist", True), ("token=x7Kp29QmL4w8", False)):
-        values = {"u": f"https://a.example.org/?{query}"}
-        url = f"https://cdn.example.com/{query.partition('=')[2]}/1.mp3"
+                 open_hosts={"from": ["content", "setting:u"], "schemes": ["http", "https"], "purpose": "P"})
+    it = supervisor.Instance(supervisor.Supervisor("none"), "one", m, {"u": entered}, None)
+    for check in (lambda: it.checker.location({"type": "url", "url": returned}), lambda: it.line._check(returned, True)):
         if fine:
-            assert urls.check(m, url, values, settings.secrets(m, values)) is False
+            check()
         else:
-            with pytest.raises(urls.UrlError, match="secrets"):
-                urls.check(m, url, values, settings.secrets(m, values))
+            with pytest.raises((results.ResultError, gateway.GatewayError), match="secrets"):
+                check()
 
 
 def test_a_default_address_is_no_secret():

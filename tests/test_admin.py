@@ -727,6 +727,19 @@ def test_the_log_stays_small(tmp_path, monkeypatch):
     config.close()
 
 
+def test_tries_push_nothing_out_of_the_log(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "LOG_LINES", 5)
+    config = Config(tmp_path)
+    admins = Admins(config)
+    for n in range(4):
+        admins.note(TERMINAL, f"n{n}")
+    for _ in range(50):
+        admins.note_again("one", "tried", "feed")
+    assert [(line["what"], line["about"]) for line in admins.log()] == [
+        ("tried", "feed, 50 times"), ("n3", ""), ("n2", ""), ("n1", ""), ("n0", "")]
+    config.close()
+
+
 @pytest.mark.parametrize("agent, name", [
     ("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", "Firefox on Linux"),
     ("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/150.0 Mobile Safari/537.36", "Chrome on Android"),
