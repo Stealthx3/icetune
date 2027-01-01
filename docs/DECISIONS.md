@@ -81,3 +81,11 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   open: short pages, failures that never look like an empty list, cursors and stream URLs after a restart, time limits,
   and no connector text in headers (`docs/proposals/client-api-v1.md`) — _why:_ other apps will depend on it, and the
   server would otherwise settle these points by accident
+- **2027-01-01** · decision · session (owner may veto) · The client API's server uses aiohttp — _why:_ the egress gateway
+  (F2) needs an HTTP client that connects to an address IceTune has checked, and aiohttp is both in one package
+- **2027-01-01** · decision · session (owner may veto) · Two SQLite files on the data volume: `config.db` (clients,
+  connector instances) and `register.db` (every item id ever given out) — _why:_ the register can't be derived again, so
+  nothing that rebuilds data may touch it
+- **2027-01-01** · decision · session (owner may veto) · `python -m icetune client` and `instance` manage clients and
+  connector instances until the admin panel does; secret settings are refused there — _why:_ the API needs a first token,
+  and a command line ends up in the shell's history

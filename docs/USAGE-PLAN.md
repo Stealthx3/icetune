@@ -49,6 +49,7 @@ Candidates to watch: an F1 exit-check script that starts the image and drives th
 - 2026-12-31 — created; repository and spike at medium effort.
 
 ## Handoff
-Set-up, CI, CLAUDE.md and the connector-runner spike are merged. The manifest (icetune#3) and client API (icetune#4)
-proposals are in their third revision. In F1, the runner's launcher and its isolation tests come first; nothing else is
-built on the runner until they pass. The rest of F1 follows once both proposals are merged.
+Merged: the manifest, the connector runner and runtime with the fixture provider, and client API contract revision 5.
+The client API's server (`src/icetune/api`) is in review. Next, each as its own pull request: the container image with
+its third-party notice, the test player with a minimal admin panel, then F1's exit check. The coordinating session gives
+the word for F2.

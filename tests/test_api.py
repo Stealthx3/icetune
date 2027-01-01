@@ -603,6 +603,7 @@ def test_when_a_stream_address_ends(lab, monkeypatch):
         monkeypatch.setattr(streams, "clock", lambda: now + moved[0])
         for moved[0] in (1700, 3400, 5100):  # used again and again within its idle time
             assert (await it.ask(url, token=""))[0] == 200
+            await until(lambda: not any(e.open for e in it.api.streams.entries.values()))  # the response has closed
         moved[0] += 1700
         assert (await it.ask(url, "HEAD", token=""))[0] == 200  # which isn't use
         moved[0] += 200
