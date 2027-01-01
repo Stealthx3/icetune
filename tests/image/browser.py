@@ -282,9 +282,3 @@ def firefox(page, address, token, check):
             "return document.getElementById('audio').currentTime > 0.3") or "no sound device" in page.text("now")):
         time.sleep(0.1)
     check("player in Firefox: plays, or says that there is no sound device", fine, page.text("now"))
-    print("     it says:", page.text("now"))
-    seen = []
-    for _ in range(40):
-        page.keys(TAB)
-        seen.append(page.run("const a = document.activeElement; return [document.hasFocus(), a.id || a.textContent]"))
-    print("     Tab goes to:", seen)
