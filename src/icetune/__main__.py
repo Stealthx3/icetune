@@ -75,7 +75,7 @@ async def open_data(data: Path, stop: asyncio.Event) -> tuple[Config, Register] 
                 config.close()
             if change or str(err) != said:
                 said = str(err)
-                logger.error("not serving: %s. Trying again in %g seconds", said, wait)
+                logger.error("not serving: %s. Trying again in %g seconds, or when IceTune is restarted", said, wait)
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(stop.wait(), wait)
         wait = min(2 * wait, RETRY_MOST) if change else RETRY

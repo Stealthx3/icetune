@@ -136,7 +136,10 @@ Until step 3 is done, signing in is refused, because the browser says `https` an
 
 - **Before an update changes a database,** IceTune keeps a copy of each one beside it, such as `config.db.version-2`, before it
   changes the first. To go back to the older IceTune, stop it, put the copies in the place of the files, and delete the ones
-  ending in `-wal` and `-shm`. **A copy holds the secrets of its time,** so delete it once the new version has proved itself.
+  ending in `-wal` and `-shm`. What you added since is then gone, and **what you removed since is back:** apps that you
+  removed and browsers that you signed out work again. Remove them again right away.
+- **Delete these copies yourself** once you are sure that you won't go back, such as after two weeks without trouble. IceTune
+  never does. They hold the secrets of their time, and together they can be as large as the databases were.
 - **The log** on the panel lists sign-ins and every change, from the terminal too, without secrets. It keeps the last
   1,000 lines and shows the newest 100. Wrong codes are one line with their number, so nobody can push the others out.
   Those refused by the limit aren't counted.

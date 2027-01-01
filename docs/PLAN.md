@@ -70,6 +70,9 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       panel to let go of a removed connector's entries. Until then one client can fill the register for good
 - [ ] Before 0.4 or the first large source (review of icetune#26): the panel asks also when an instance gets another server's
       address, because its old item ids would lead there; and two tokens together mustn't hold all places for pictures
+- [ ] Before 0.4 (second review of icetune#26): entries that apps have opened may still grow, and the register doesn't measure
+      them then, so a few thousand large ones fill it for everybody; the panel's text on a full register offers no remedy; the
+      terminal shows no progress while it copies the databases
 - [ ] When a connector's channel closes while it answers, the SDK prints "Task exception was never retrieved"
       (`ConnectionResetError`). Harmless, but connector authors would look for a fault of their own (review of icetune#26)
 - [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media

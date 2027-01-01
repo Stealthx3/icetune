@@ -34,7 +34,7 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8740/health', timeout=5)"]
       interval: 30s
       start_period: 10m  # after an update, a large register can take minutes to change; the log says how far it is
-      start_interval: 1s
+      start_interval: 5s
 
   # Connectors run here, without any network. The runner refuses to start if one of these settings is missing.
   runner:

@@ -182,6 +182,8 @@ def copied(path: Path, version: int) -> bool:
     log, made = Path(f"{path}-wal"), kept(path, version)
     if not made.exists() or log.exists() and log.stat().st_size:
         return False
+    if made.is_symlink() or made.samefile(path):
+        return False
     return made.stat().st_mtime_ns == path.stat().st_mtime_ns
 
 
@@ -189,17 +191,18 @@ def keep_copies(folder: Path, progress: Progress):
     """A copy of every file that this version will change, before it changes the first: an older IceTune can't read the
     new ones, and needs all of them. Nobody writes meanwhile."""
     with contextlib.ExitStack() as held:
-        old, missing = {}, []
+        old, files = {}, [folder / name for name in FILES if (folder / name).exists()]
         try:
-            for path in (folder / name for name in FILES):
-                if not path.exists():
-                    continue
+            for path in files:
                 db = held.enter_context(contextlib.closing(sqlite3.connect(path, timeout=5, autocommit=True)))
                 if 0 < version_of(db) < VERSION:
                     empty_log(db)
                     held.enter_context(at_once(db))
                     if 0 < (version := version_of(db)) < VERSION:
                         old[path] = version
+            for path in old:  # before asking for room: what a try left that was ended half-way can be as large
+                for left in folder.glob(f"{path.name}.version-*.new*"):
+                    left.unlink()
             missing = [path for path, version in old.items() if not copied(path, version)]
             need = ROOM * sum(path.stat().st_size for path in old) - sum(
                 path.stat().st_size for path in old if path not in missing)
@@ -209,9 +212,11 @@ def keep_copies(folder: Path, progress: Progress):
                 progress.at(f"copying {path.name}")
                 copy(path, kept(path, old[path]), progress)
         except (OSError, sqlite3.Error) as err:
-            raise ChangeError(f"{' and '.join(path.name for path in old) or folder} must change for this version of "
-                              "IceTune, and the copy that it keeps for the way back can't be made: "
-                              f"{err}. Not changed: {', '.join(path.name for path in old)}") from None
+            busy = getattr(err, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
+            why = f"another process is using {path.name}" if busy else err
+            names = [path.name for path in old if not busy] or [path.name for path in files]
+            raise ChangeError(f"{' and '.join(names)} must change for this version of IceTune, and the copy that it "
+                              f"keeps for the way back can't be made: {why}. Not changed: {', '.join(names)}") from None
 
 
 def megabytes(size: int, up: int = 1) -> int:
@@ -221,7 +226,6 @@ def megabytes(size: int, up: int = 1) -> int:
 def copy(path: Path, to: Path, progress: Progress):
     new, now = Path(f"{to}.new"), path.stat()
     try:
-        new.unlink(missing_ok=True)
         os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         with contextlib.closing(sqlite3.connect(path)) as source, contextlib.closing(sqlite3.connect(new)) as target:
             source.backup(target, pages=2000, progress=lambda _, left, pages: progress.done(pages - left, pages))
@@ -604,7 +608,7 @@ class Register(Store):
             self.db.executemany("DELETE FROM items WHERE id = ?", [(id,) for id, _, _ in found])
             self._drop_art({art for _, art, _ in found})
             self._count((most[0], 0, -1, -size) for _, _, size in found)
-        return True
+        return bool(found)
 
     def _drop_art(self, ids: set):
         """Of these, the ones that no entry has any more."""
