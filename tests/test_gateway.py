@@ -9,6 +9,7 @@ import ipaddress
 import re
 import socket
 import threading
+import time
 import tracemalloc
 from pathlib import Path
 
@@ -756,6 +757,58 @@ def test_only_a_public_address_ends_the_warning(setting, answer, known):
             assert "no public IPv4 address" in warning and "router" in warning
 
     asyncio.run(test())
+
+
+@pytest.mark.parametrize("setting", [
+    "172.16.0.0/8", "10.0.0.0/7", "192.168.1.0/8", "192.168.0.0/15",  # pii-scan: allow (typing mistakes)
+    "100.64.0.0/9"])  # pii-scan: allow (typing mistake)
+def test_a_range_that_is_too_wide(setting):
+    own = Own.of({"ICETUNE_OWN_NETWORKS": f"{HOME} {setting}"}, connected=list)
+    assert setting in own.cut_off() and "private" in own.cut_off()
+
+
+def test_control_ranges_that_fit():
+    for setting in ("172.16.0.0/12", "10.0.0.0/8", "192.168.0.0/16", "172.20.0.0/16",  # pii-scan: allow (any home's)
+                    f"{HOME}/29"):
+        assert not Own.of({"ICETUNE_OWN_NETWORKS": setting}, connected=list).cut_off()
+
+
+def test_the_home_s_name_is_looked_up_without_a_request(monkeypatch, caplog):
+    monkeypatch.setattr(gateway, "OWN_RETRY", 0.01)
+    monkeypatch.setattr(gateway, "OWN_EVERY", 0.01)
+    answers, asked = [OSError("down")] * 3 + [[HOME]], []
+
+    def ask(name):
+        answer = answers[min(len(asked), len(answers) - 1)]
+        asked.append(name)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def test():
+        setting = "home.example.org 10.0.0.0/8"  # pii-scan: allow (any home's)
+        own = Own.of({"ICETUNE_OWN_NETWORKS": setting}, ask=ask, connected=list)
+        assert own.home() == []
+        keeping = asyncio.create_task(own.keep())
+        async with asyncio.timeout(5):
+            while len(asked) < 6:
+                await asyncio.sleep(0.01)
+        keeping.cancel()
+        shown, = own.home()  # a private one says nothing about the home's public address
+        assert (shown["address"], shown["name"]) == (HOME, "home.example.org") and time.time() - shown["at"] < 5
+        assert own.warning() is None
+
+    asyncio.run(test())
+    assert caplog.text.count("home.example.org: down") == 1  # not with every try
+
+
+def test_what_the_home_s_address_is_taken_for():
+    def home(setting):
+        return Own.of({"ICETUNE_OWN_NETWORKS": setting}, connected=list).home()
+
+    assert home(f"{HOME} {NEAR} 192.168.1.0/24 2001:db8::/56") == [  # pii-scan: allow (any home's; documentation)
+        {"address": HOME, "name": None, "at": None}, {"address": NEAR, "name": None, "at": None}]
+    assert home("x") == home("") == []
 
 
 def test_the_home_s_name(world, caplog):

@@ -102,6 +102,9 @@ async def serve(data: Path, extensions: Path, address: str | None, port: int, co
         async with Supervisor(extensions, control, Gateway(own)) as supervisor:
             start_instances(config, supervisor)
             async with contextlib.AsyncExitStack() as stack:
+                keeping = asyncio.create_task(own.keep())
+                stack.push_async_callback(asyncio.gather, keeping, return_exceptions=True)
+                stack.callback(keeping.cancel)
                 port = await listen(stack, Api(config, register, supervisor).app(), address, port)
                 logger.info("serving on port %d", port)
                 try:

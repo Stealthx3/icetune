@@ -101,6 +101,7 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       read beside tokens and secrets (security reading of 1 Jan 2027)
 - [ ] The review screen says of a connector with `content` that it can send anything it knows to anybody, its secrets
       included, as the panel's form does now
+- [ ] The `X-…` headers a manifest may name: a list of what is allowed instead of one of what isn't (review of icetune#23)
 - [ ] A connector that brings the runner down is slowed like one that crashes: today the delays start anew when the
       runner itself dies
 - [ ] CPU shares per connector (ruling of 31 Dec), and with them slow starts under load: with six busy connectors a

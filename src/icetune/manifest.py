@@ -33,8 +33,8 @@ HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
 # These could make a server behind a proxy take the request for another one or for somebody else's, so no manifest may
 # name them: where it comes from, where it goes, and what the proxy has checked.
 REFUSED_HEADERS = re.compile(
-    r"x-.*(forward|origin|rewrite|override|real-?ip|client-?ip|remote|proxy|cluster|envoy|middleware|host|method"
-    r"|-ip$|-ur[il]$|-path$|scheme|-ssl|-user$|-port$).*", re.IGNORECASE)
+    r"x-(.*(forward|origin|rewrite|override|real-?ip|client-?(ip|cert)|remote|proxy|cluster|envoy|middleware|host"
+    r"|method|scheme|auth-?request).*|(.*-)?(ip|ur[il]|path|port|user(-?(id|name|email))?|ssl(-.*)?))", re.IGNORECASE)
 DEFAULT_PORTS = {"https": 443, "wss": 443, "http": 80, "ws": 80}
 
 

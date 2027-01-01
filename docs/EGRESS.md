@@ -17,9 +17,10 @@ ICETUNE_OWN_NETWORKS=home.example.org
 ```
 
 - **What it takes:** IPv4 addresses, networks (`192.0.2.0/24`) and host names, separated by commas. IPv6 is accepted, but has no
-  effect yet, because IceTune doesn't use IPv6.
-- **If your address changes,** use a DynDNS name that leads to it. IceTune looks it up again every 5 minutes, and the
-  address before counts as well. In the minutes after a change, the new one can be reached.
+  effect yet, because IceTune doesn't use IPv6. A range that holds private addresses and public ones is refused as a typing
+  mistake.
+- **If your address changes,** use a DynDNS name that leads to it. IceTune looks it up at the start and again every 5 minutes,
+  and the address before counts as well. In the minutes after a change, the new one can be reached.
 - **While such a name has no address since IceTune started,** and while the setting is wrong, connectors reach nothing. The
   panel says so.
 - **If your address changes and has no name,** the hole stays open. Then make sure that your router shows nothing on its
@@ -29,6 +30,9 @@ ICETUNE_OWN_NETWORKS=home.example.org
 set up that uses the network, and says what is missing. A private range or an IPv6 prefix isn't enough. Neither is a DynDNS
 name that your router or Pi-hole answers with a private address, as many do for devices at home; then add the public address,
 or a name that your own name server doesn't know.
+
+**The panel shows the address that IceTune takes for your home's,** and when it was looked up. IceTune can't notice a wrong or
+old one, so compare it now and then with what your router shows.
 
 **When connectors reach nothing** because of this setting, the panel says so at each connector that uses the network, and apps
 hear that the administrator has to look at the panel.

@@ -622,6 +622,7 @@ def test_what_the_panel_says_about_the_network(panel):
 
         await it.good("POST", "/api/instances", {"connector": "quiet", "id": "quiet", "settings": {}})
         assert (await state())[0] is None  # nothing that uses the network
+        assert (await it.good("GET", "/api/state"))["home"] == []
         await it.good("POST", "/api/instances", {"connector": "net", "id": "net", "settings": {}})
         await until(lambda: it.it.sup.instances["net"].status == "ok")
         warning, problems = await state()
@@ -630,6 +631,10 @@ def test_what_the_panel_says_about_the_network(panel):
         warning, problems = await state()
         assert "wrong setting" in warning and problems["quiet"] is None
         assert "reaches nothing" in problems["net"] and "ICETUNE_OWN_NETWORKS" in problems["net"]
+        address = "11.0.0.99"  # pii-scan: allow (made up)
+        it.it.sup.gateway.own = gateway.Own.of({"ICETUNE_OWN_NETWORKS": address})
+        found = await it.good("GET", "/api/state")
+        assert found["network"] is None and found["home"] == [{"address": address, "name": None, "at": None}]
 
     panel(test)
 

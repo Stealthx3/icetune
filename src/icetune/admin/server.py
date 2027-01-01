@@ -235,10 +235,12 @@ class Panel:
 
     async def state(self, request, session):
         kept = {wanted.id: wanted for wanted in self.config.instances()}
+        own, reaching = self.supervisor.gateway.own, self.reaching()
         return web.json_response({
             "version": icetune.__version__,
             "warning": None if request[SECURE] or self.reach.local else PLAIN,
-            "network": self.supervisor.gateway.own.warning() if self.reaching() else None,
+            "network": own.warning() if reaching else None,
+            "home": own.home() if reaching else [],
             "runner": "ok" if self.supervisor.launcher else "failed",
             "scopes": SCOPES,
             "clients": [{"id": c.id, "name": c.name, "scopes": c.scopes} for c in self.config.clients()],

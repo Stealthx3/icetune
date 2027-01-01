@@ -246,6 +246,12 @@ def secret_settings(page, address, code, check, update):
     clean("once it is added")
     check("browser: a connector with network asks for the home's address", "ICETUNE_OWN_NETWORKS" in page.text(
         "network"), page.text("network"))
+    page.run("showHome([{address: '192.0.2.7', name: 'home.example.org', at: 1767225600}, "
+             "{address: '198.51.100.0/24', name: null, at: null}])")  # as if it were set
+    home = page.text("home")
+    check("browser: it says which address it takes for the home's, and since when", all(
+        s in home for s in ("192.0.2.7 (home.example.org, looked up", "198.51.100.0/24", "ICETUNE_OWN_NETWORKS")), home)
+    page.look("secrets-1-home", 360)
     page.press("Change Test feed")
     short = "https://…@radio.example.com/list.m3u?token=…"
     page.find(f"//*[@id='change-lab-feed-server-help' and contains(., 'Set now: {short}')]")
