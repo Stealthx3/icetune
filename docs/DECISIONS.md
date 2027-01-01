@@ -77,3 +77,7 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   _why:_ an empty one fails to start with 16 MB and works from 20
 - **2027-01-01** · decision · coordinating session (owner may veto) · Slow starts under load are settled together with the
   CPU shares (0.4); until then `docs/RUNNER.md` gives the measured times — _why:_ F1 to 0.3 run built-in connectors only
+- **2027-01-01** · decision · session (owner may veto) · Client API revision 5 settles what the connector runtime left
+  open: short pages, failures that never look like an empty list, cursors and stream URLs after a restart, time limits,
+  and no connector text in headers (`docs/proposals/client-api-v1.md`) — _why:_ other apps will depend on it, and the
+  server would otherwise settle these points by accident

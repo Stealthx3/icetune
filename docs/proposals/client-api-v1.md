@@ -1,8 +1,9 @@
-# Proposal: IceTune client API v1
+# IceTune client API v1
 
-_Status: proposal, revision 4 (31 Dec 2026), after the third review. No code is built against it until it is accepted._
+_Status: revision 5 (1 Jan 2027). Revision 4 was accepted on 31 Dec 2026 (icetune#4); revision 5 settles what the
+connector runtime left open, before the server is built._
 _Description: [`openapi/icetune-api-v1.yaml`](../../openapi/icetune-api-v1.yaml) (OpenAPI 3.1.1), version
-`1.0.0-draft.4`._
+`1.0.0-draft.5`._
 
 ## Scope
 
@@ -30,6 +31,35 @@ Milestones fill it in:
 - the per-client holdings list (F4);
 - the wanted list (F4).
 
+## Revision 5: what the runtime showed
+
+Revision 4 was written before the connector runtime (icetune#10) existed. Held against it, these points were open, and
+the server would have settled them by accident. Each is cheap now and expensive once an app depends on it.
+
+| Was open | Now | Why |
+| --- | --- | --- |
+| Pages with fewer items than `limit` | allowed, even empty; only `next: null` ends a list | IceTune leaves bad entries out, so a short page is normal. An app that stops there would lose half a library |
+| Every connector instance fails | 502 `source-failed`, or 429 when all ask to wait; never an empty list | an app that syncs would take an empty list for "all gone" |
+| An item or folder while its source is away | `GET /items/{id}` answers from IceTune's register, without the sources it can't reach. Browsing it or asking for its metadata gets 502, or 409 `no-source` if the source is gone for longer | the same reason; the title is known, its children aren't |
+| Cursors | reusable for an hour; after a restart 410 `cursor-expired` | a lost answer can be asked for again. The place in every instance's list doesn't fit into the address, so IceTune keeps it |
+| Stream URLs after a restart | 410 `stream-ended`, as for one that ended | IceTune can't tell the two apart, and the app does the same for both: resolve again |
+| How long an answer takes | at most 10 seconds per instance in a search or browse, 20 otherwise; apps wait 30 | one slow source must not hold up the others, and an app needs a number |
+| Unknown parts of the source format | a hyphen: `mp3/-/-`; lower-case letters and digits only | the text comes from a connector and ends up in a header |
+| Media type of audio | from IceTune's own list, with `nosniff` | otherwise a connector could make IceTune serve a web page from its own address |
+| Art ids | name an image at the source; the `ETag` names its content | IceTune would have to fetch every image to promise "always the same image" |
+| `/health` with a failed connector | 200 `degraded`; 503 only while starting or without the runner | one broken source shouldn't make Docker or a monitor restart IceTune |
+| Browse one instance | `instance`, as in search | two instances of one connector have folders with the same names |
+| Web pages on other addresses | no CORS headers | nobody needs it yet, and adding it later breaks nothing. The test player comes from IceTune's own address |
+| `HEAD`, other methods, unknown parameters, 429 anywhere | in the description's list of rules | players send `HEAD`; the rest is what generated clients stumble over |
+
+Also new: tokens begin with `itk_`, so that secret scanners find them. They hold 256 random bits, so there is no lockout
+after wrong ones, which behind a reverse proxy would lock out everybody. Fields that are always sent are now marked as
+required. New problem type: `method-not-allowed`.
+
+**One point to weigh:** a list entry has no artist, album or track number of its own, only `subtitle`. An app that wants
+them asks for each item's metadata. I left it so, because F2's item schema and change feed bring them, and new optional
+fields break nothing.
+
 ## Main choices
 
 1. **`/health` and `/version` at the root, everything else under `/api/v1`.** IceSuite's Jellyfin plug-in template
@@ -37,7 +67,7 @@ Milestones fill it in:
    IceTune-Jellyfin gets that check without special code.
    - `/version` adds `api`, `connector_api` and `features`; extra fields don't break the template's check.
    - `/health` needs no token, so container health checks work. Without a token it shows only the overall status;
-     connector names and per-part checks need a valid token.
+     connector names and per-part checks need a valid token. A failed connector makes it `degraded`, still with 200.
 2. **A token per client, with scopes named on every operation.** The scopes are `catalogue`, `stream`, `download`,
    `record` and `import`. Each operation's security requirement names the scope it needs, and a token without it gets
    403 (declared on every operation that takes a token). The administrator creates tokens on the admin panel; each is
@@ -67,7 +97,7 @@ Milestones fill it in:
    - Stream responses carry `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, and IceTune redacts the id
      in its logs.
 5. **The source format on every stream**, both in the `resolve` response (`source_format` and the delivered
-   `format`) and on the audio response (`X-IceTune-Source-Format`, such as `flac/flac/1411`).
+   `format`) and on the audio response (`X-IceTune-Source-Format`, such as `flac/flac/1411`, with a hyphen for what isn't known).
 6. **Ids are opaque, URL-safe and permanent.**
    - Ids use `A–Z a–z 0–9 . _ ~ -` only, up to 256 characters.
    - **Merges:** when F2 or F3 merges items, every id ever issued keeps resolving. `GET /items/{old}` answers with the
@@ -117,7 +147,7 @@ Milestones fill it in:
     - **Problem documents:** errors are RFC 9457 documents, and `type`, `title` and `status` are always present. The
       types are fixed literally (table below); a client branches on `type` only.
     - **Partial search:** a search or browse where some connector instances failed still answers 200, with
-      `partial: true` and an `errors` list naming the instances.
+      `partial: true` and an `errors` list naming the instances. If none could answer, it fails.
     - **Cursors:** paging uses `limit`, `cursor` and `next`. Cursors expire; an expired cursor gets 410
       `cursor-expired`.
     - **Streams:** `openStream` can answer 429 or 502.
@@ -131,8 +161,8 @@ Milestones fill it in:
 16. **Default port 8740.** IANA lists 8734–8749 as unassigned, and no IceSuite service uses it.
 
 17. **Art has its own operation.** Every `art` address is `/api/v1/art/{art}`, with the client's token and the
-    `catalogue` scope like the rest of the catalogue. The same id always means the same image, so clients can cache
-    it. Raster images only, never SVG, which can carry scripts. Alternative: public addresses with an unguessable id,
+    `catalogue` scope like the rest of the catalogue. An id stands for one image at the source, and its `ETag` for the
+    content, so clients can cache it for a day and then check. Raster images only, never SVG, which can carry scripts. Alternative: public addresses with an unguessable id,
     which any web page could show, but which would outlive a revoked token.
 
 _\* Starting values; the owner can change them._
@@ -158,9 +188,10 @@ repository or its owner's name did.
 | `idempotency-conflict` | 409 | the same key with a different body |
 | `job-state` | 409 | the job's state doesn't allow it, such as confirming an unfinished one |
 | `confirmation-mismatch` | 409 | size or SHA-256 differs from the file sent |
+| `method-not-allowed` | 405 | the path doesn't have this method |
 | `item-gone` | 410 | the item was removed for good |
 | `cursor-expired` | 410 | start the listing again |
-| `stream-ended` | 410 | resolve again |
+| `stream-ended` | 410 | resolve again; also for an id IceTune doesn't know, as after a restart |
 | `job-expired` | 410 | create a new job |
 | `too-large` | 413 | an import over 5 MiB or 10,000 entries |
 | `range-invalid` | 416 | the range is outside the file |
@@ -169,7 +200,7 @@ repository or its owner's name did.
 | `cap-reached` | 429 | the source's cap is used up until its next period |
 | `internal-error` | 500 | a fault in IceTune |
 | `not-implemented` | 501 | declared, but not built in this version |
-| `source-failed` | 502 | the source failed and no fallback could serve it |
+| `source-failed` | 502 | the source failed, took too long or its connector isn't running, and no other could serve the request |
 
 ## Versioning and stability
 
