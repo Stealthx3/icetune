@@ -275,8 +275,6 @@ class Catalogue:
                 lost.append(Problem("register-full", FULL, source=part.instance) if self.register.full else Problem(
                     "rate-limited", ROOM, source=part.instance, retry_after=5))
                 errors[part.instance] = lost[-1].document
-                if not items:  # asking on would show nothing either, and hide the instances that come after it
-                    return Part(part.instance, part.connector, part.items, None, False)
             return Part(part.instance, part.connector, part.items + items, page.next, page.next is not None)
 
         answers = await asyncio.gather(*(filled(part) for part in parts))
@@ -294,7 +292,7 @@ class Catalogue:
             if not known:  # it had to make room for others since the list was begun
                 errors.setdefault(whose[id], Problem("source-failed", LEFT, source=whose[id]).document)
         items = [self.shown(known) for known in found if known and not known.gone]
-        if not items and lost and not parts:  # an empty list would look like "nothing found"
+        if not items and lost:  # an empty list would look like "nothing found"
             raise lost[0]
         if ids and not any(found) and cursor:
             raise Problem("cursor-expired", LEFT)
