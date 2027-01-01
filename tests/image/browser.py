@@ -290,8 +290,8 @@ def secret_settings(page, address, code, check, update):
 
 
 def silent(page, check):
-    """Refused codes, tokens and names, and an id used before, are expected. Anything else, such as what the content policy blocks,
-    isn't."""
+    """Refused codes, tokens and names, and an id used before, are expected. Anything else, such as what the content
+    policy blocks, isn't."""
     said = [line["message"] for line in page.ask("POST", "/se/log", {"type": "browser"})]
     other = [line for line in said if not any(f"status of {n}" in line for n in (400, 401, 403, 409))]
     check("browser: no error on the page", not other, other)
