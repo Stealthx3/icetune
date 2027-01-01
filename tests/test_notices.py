@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What scripts/notices.py makes of parts that Debian says it compiled into a package. The image has none now, so its own
-test can't show this."""
+"""What scripts/notices.py makes of parts that Debian says it compiled into a package. The image has none now, so its
+own test can't show this."""
 import importlib.util
 import types
 from pathlib import Path
