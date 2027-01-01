@@ -277,6 +277,12 @@ def test_ending_a_session_ends_its_code(panel):
 
 def test_a_change_that_was_held_back_ends_with_its_session(panel):
     async def test(it):
+        async def slowly(text):
+            yield text[:5]
+            await asyncio.sleep(0.1)
+            it.panel.admins.end_all(TERMINAL)
+            yield text[5:]
+
         SHELVES["one"] = OnShelf("a")
         await it.sign_in()
         await it.good("POST", "/api/instances", {"connector": "keyed", "id": "one", "settings": {"key": "abcdefg"}})
@@ -286,14 +292,7 @@ def test_a_change_that_was_held_back_ends_with_its_session(panel):
             ("PUT", "/api/instances/one", {"name": "Late", "settings": {}}),
         ):
             await it.sign_in()
-
-            async def slowly(text=json.dumps(body).encode()):
-                yield text[:5]
-                await asyncio.sleep(0.1)
-                it.panel.admins.end_all(TERMINAL)
-                yield text[5:]
-
-            async with it.http.request(method, path, data=slowly(), headers={
+            async with it.http.request(method, path, data=slowly(json.dumps(body).encode()), headers={
                     "Origin": f"http://{it.host}", "Content-Type": "application/json", **it.holds()}) as response:
                 assert response.status == 401, path
         await it.sign_in()
