@@ -182,8 +182,6 @@ def copied(path: Path, version: int) -> bool:
     log, made = Path(f"{path}-wal"), kept(path, version)
     if not made.exists() or log.exists() and log.stat().st_size:
         return False
-    if made.is_symlink() or made.samefile(path):
-        return False
     return made.stat().st_mtime_ns == path.stat().st_mtime_ns
 
 
@@ -212,7 +210,7 @@ def keep_copies(folder: Path, progress: Progress):
                 progress.at(f"copying {path.name}")
                 copy(path, kept(path, old[path]), progress)
         except (OSError, sqlite3.Error) as err:
-            busy = getattr(err, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY
+            busy = getattr(err, "sqlite_errorcode", None) == -1
             why = f"another process is using {path.name}" if busy else err
             names = [path.name for path in old if not busy] or [path.name for path in files]
             raise ChangeError(f"{' and '.join(names)} must change for this version of IceTune, and the copy that it "
@@ -608,7 +606,7 @@ class Register(Store):
             self.db.executemany("DELETE FROM items WHERE id = ?", [(id,) for id, _, _ in found])
             self._drop_art({art for _, art, _ in found})
             self._count((most[0], 0, -1, -size) for _, _, size in found)
-        return bool(found)
+        return True
 
     def _drop_art(self, ids: set):
         """Of these, the ones that no entry has any more."""
