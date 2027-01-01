@@ -76,7 +76,10 @@ class FakeLauncher:
             os.close(fd)
 
     def connector(self, msg, sock):
-        start = wire.recv_message(sock)
+        try:
+            start = wire.recv_message(sock)
+        except EOFError:  # stopped while it was starting
+            return
         cls = Odd
         if msg["entry"].endswith("FixtureConnector"):
             from icetune.connectors.fixture import FixtureConnector as cls

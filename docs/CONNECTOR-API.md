@@ -11,9 +11,14 @@ only) and [`src/icetune/runtime`](../src/icetune/runtime) (IceTune's). The manif
 A connector is a subclass of `icetune.sdk.Connector`, one object per instance. All methods are coroutines, and several
 may run at once.
 
+- **Never block.** One blocking call, such as `time.sleep` or a synchronous download, freezes every call of the instance,
+  and IceTune then starts it again. Run such code with `await asyncio.to_thread(...)`.
+- **A connector can't reach its source yet.** The process has no network. Access to the manifest's hosts comes with the
+  egress gateway (F2); until then only connectors that read files from their own folder are useful.
+
 | Method | Called when | Answers with |
 | --- | --- | --- |
-| `start()`, `stop()` | first and last | nothing; an exception in `start` ends the instance |
+| `start()`, `stop()` | first and last | nothing; an exception in `start` ends the instance. `stop` has 2 seconds, and isn't called when the process is ended at once |
 | `item(key)` | always | `Item` |
 | `metadata(key)` | always | `Metadata`: the source's own tags |
 | `search(query, kinds, limit, cursor)` | `search` | `Page` of items |
@@ -28,8 +33,8 @@ may run at once.
 - **Where the audio is:** a `File` in the connector's own folder, a `Url`, or `Held()` for a live stream the connector
   keeps open itself. IceTune opens files and fetches URLs; the audio doesn't pass through the connector.
 - **Errors:** `NotFound`, `Gone` (only when the source says so: clients may delete the item), `NoSource`, `RateLimited`
-  (with seconds to wait) and `ConnectorError`. Any other exception counts as a fault in the connector and fails that
-  call only.
+  (with seconds to wait) and `ConnectorError`. Callers see the text of these errors. Any other exception counts as a
+  fault in the connector and fails that call only; its text goes to IceTune's log, and the caller gets a general one.
 - **Context:** `self.context` has the instance's `settings`, `read_file` and `list_files` for its own folder, and `log`.
   Standard output goes nowhere.
 
@@ -38,14 +43,17 @@ may run at once.
 Every answer is untrusted:
 
 - **Shape:** types, lengths and ranges; kinds the manifest's `content` doesn't name are refused. Control characters in
-  titles become spaces.
+  titles become spaces. One bad item in a page is left out, and so is artwork that isn't allowed; the log says so.
 - **Files:** relative paths inside the connector's folder. Links are never followed.
 - **URLs:** `http` or `https`, without a user name, on a public host within the manifest's `hosts` or `open_hosts`. Private
   and special addresses are refused in every notation, and so are names that mean the home network. Headers stay only on
   the connector's own hosts. The egress gateway (F2) checks the resolved address and every redirect as well; until it
   exists, IceTune fetches no URL.
-- **Secrets:** IceTune removes the instance's secrets from log lines and error messages, and refuses a URL that holds one
-  on an open host. That catches carelessness, not intent.
+- **Secrets:** IceTune removes the values of the instance's `secret` settings from log lines and error messages,
+  percent-encoded ones too, and refuses a URL that holds one on an open host (only secrets of 6 characters or more). That
+  catches carelessness, not intent. A password inside a `url` setting isn't treated as a secret yet.
+- **What clients see:** a `Url` may hold a key or headers, so the client API never hands one out; IceTune serves the
+  audio itself.
 
 ## Limits
 
@@ -60,11 +68,15 @@ Every answer is untrusted:
 | Questions to IceTune at once | 8 |
 | Audio sent ahead of the listener | 4 pieces of at most 256 KiB |
 | Log lines | 60 a minute |
+| Messages read from a connector | 200 and 4 MiB a second; more waits |
 
-A call over its time fails, and the connector keeps running. Breaking the channel's protocol ends the connector.
+A call over its time fails, and the connector keeps running. After three such calls in a row without any message from
+the connector it counts as hanging and is started again; calls that waited side by side count once. Breaking the
+channel's protocol ends the connector: more audio than was asked for, an empty piece, or an answer that nobody asked for.
 
 When an instance ends, it starts again after 1, 2, 4 seconds and so on, up to 5 minutes; after two minutes of running the
-count begins anew. IceTune starts no more instances than the runner's memory holds.
+count begins anew. IceTune starts an instance only if its manifest's `memory_mb` still fits into the runner's
+memory, less 96 MB for the launcher and the scratch files.
 
 ## The channel
 
@@ -76,9 +88,9 @@ Connectors written with the SDK never see this. Frames are a kind, a length and 
 | IceTune | `{api, instance, settings}` | the start message, first and once |
 | connector | `{ready: true}` or `{fatal}` | started, or why not |
 | IceTune | `{id, call, args}`, `{cancel: id}` | a call; stop working on it |
-| connector | `{id, result}` or `{id, error: {kind, message, retry_after}}` | its answer |
+| connector | `{id, result}` or `{id, error: {kind, message, retry_after}}` | its answer; the kind `fault` is an exception the connector didn't expect |
 | IceTune | `{more: id}` | room for one more piece of a held stream |
-| connector | audio frame, end frame | the call's number in 4 bytes, then the audio |
+| connector | audio frame, end frame | the call's number in 4 bytes, then the audio, at least 1 byte |
 | connector | `{ask, what, args}` | a question: `read` or `list` a file |
 | IceTune | `{answer, result}` or `{answer, error}` | its answer |
 | connector | `{log}` | a line for IceTune's log |

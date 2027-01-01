@@ -38,8 +38,11 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Egress gateway, first part: declared and open hosts, address checks with pinning, and every redirect checked
       again (the playlists connector needs them; ruling of 31 Dec). Each declared port belongs to its own scheme:
       without `ports`, https goes to 443 only and http to 80 only. For a host with both schemes and its own `ports`, the
-      contract has to say first which port is whose
-- [ ] Admin M3U, PLS and XSPF playlists as the first real source
+      contract has to say first which port is whose. Before it uses `urls.public()`: accept only `2000::/3` of IPv6
+      (after the check for a carried IPv4 address), because Python counts `fec0::/10` as public. Settle whether a
+      connector's headers may go over `http` to the host of an `https` setting
+- [ ] Admin M3U, PLS and XSPF playlists as the first real source. Before it: treat a password inside a `url` setting as
+      a secret
 - [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media
       player; a failing source falls back to the next
 
@@ -70,6 +73,11 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       nothing on IceTune's disk, converts FLAC to Opus with tags intact, reserves the source's cap when it is made,
       counts from the first audio byte sent and releases it only if none was; a test ad segment is returned with its item; a second user sees only the
       connectors they're allowed
+
+## Before custom connectors (0.4)
+- [ ] A connector that brings the runner down is slowed like one that crashes: today the delays start anew when the
+      runner itself dies
+- [ ] CPU shares per connector (ruling of 31 Dec)
 
 ## Platform gate (owner)
 - [ ] All four exit checks pass on the reference sources: the 0.1 alpha

@@ -3,7 +3,8 @@
 
 A connector is a subclass of `Connector`. IceTune makes one object per instance, in a process of its own, and calls
 only the operations the manifest's `capabilities` name, plus `item` and `metadata`. Every method is a coroutine;
-several may run at once.
+several may run at once. A blocking call, such as `time.sleep` or a synchronous download, freezes all of them: run it
+with `await asyncio.to_thread(...)`.
 """
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -161,7 +162,7 @@ class Connector:
         """Called once before anything else. An exception here ends the instance; IceTune tries again later."""
 
     async def stop(self) -> None:
-        """Called when IceTune closes the channel. The process may also be ended without it."""
+        """Called when IceTune closes the channel. The process is ended 2 seconds later, or at once without this."""
 
     async def item(self, key: str) -> Item:
         raise NotFound(key)

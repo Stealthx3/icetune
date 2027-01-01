@@ -26,10 +26,10 @@ do. Code: [`src/icetune/runner`](../src/icetune/runner); proof: [`tests/isolatio
   (what goes through it: [CONNECTOR-API.md](CONNECTOR-API.md)).
   Settings, secrets and audio go through it, never through the launcher, a command line or the environment. A
   connector can't pose as another, because it only holds its own end.
-- **The gateway knows connectors by token.** They share one address, so IceTune gives each its own random token over
-  its channel.
-- **Files:** the extensions volume's data isn't mounted in the runner. IceTune opens a file from the connector's own
-  folder and passes the open file.
+- **The gateway will know connectors by token.** They share one address, so IceTune will give each its own random token
+  over its channel. This comes with the gateway (F2); until then a connector has no token and no network.
+- **Files:** the extensions volume's data isn't mounted in the runner. IceTune reads a file from the connector's own
+  folder and sends its content, at most 512 KiB.
 - **The launcher refuses to start** in a container that is less closed than this, and names the wrong setting.
 
 ## What the isolation test proves
@@ -69,8 +69,11 @@ address.
 - **When the whole container runs out of memory, the kernel chooses.** It takes a connector before the launcher, and
   among connectors the one that holds the most, which can be an honest one. A connector can't get itself spared: the
   launcher ends one that lowers its own score, within the same quarter of a second.
-- **The container's memory decides how many connectors fit,** not the 32 slots: 512 MB holds four at the default
-  128 MB. IceTune must not start more than fit.
+- **The container's memory decides how many connectors fit,** not the 32 slots: IceTune holds
+  back 96 MB for the launcher and the scratch files, so 512 MB holds three at the default 128 MB. It starts no more than
+  fit.
+- **Busy connectors slow the others.** With one that used all the CPU it could get, another took up to 10 seconds to
+  start, and up to 25 with three of them (measured with one CPU for the runner). IceTune waits 30.
 - **Connectors can see that others exist**, and the command lines that name their code. Those never hold secrets.
 - **Two connectors that work together can pass each other data.** Any process may read another's name and command
   line, which a connector can change, and `/proc/net/tcp`. Locks on shared read-only files, the load and how full the
@@ -82,7 +85,8 @@ address.
 - **A connector can't run programs.** See below.
 - **One kernel.** A kernel flaw that breaks out of a container breaks this too.
 - IceTune has to limit gateway connections that haven't shown a token; that comes with the gateway.
-- Tested with Docker 28 on GitHub's Ubuntu machines. Debian's older Docker, rootless Docker and Podman aren't tested.
+- Tested with Docker 28 on GitHub's Ubuntu machines (x86_64 and arm64), and with Debian 13's own Docker 26 and kernel
+  6.12 in a virtual machine (x86_64). Rootless Docker and Podman aren't tested.
 
 ## Connectors that would need a program of their own
 

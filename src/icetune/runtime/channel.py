@@ -57,7 +57,7 @@ class Channel:
                 payload = await self.reader.readexactly(length)
                 self.heard, self.timeouts = self.loop.time(), 0
                 self._frame(kind, payload)
-                # RED RUN: no turn for others
+                await asyncio.sleep(self._pace(length) if kind == b"J" else 0)  # 0 gives the others a turn, too
         except (asyncio.IncompleteReadError, ConnectionError):
             raise self.reason or CallError("unavailable", "the connector closed its channel") from None
         finally:
@@ -87,7 +87,7 @@ class Channel:
             return
         if len(payload) < wire.STREAM_ID:
             raise wire.WireError("an audio frame without its call's number")
-        if False and kind == b"B" and len(payload) == wire.STREAM_ID:
+        if kind == b"B" and len(payload) == wire.STREAM_ID:
             raise wire.WireError("an empty piece of audio")
         number = int.from_bytes(payload[: wire.STREAM_ID])
         if number in self.streams:
