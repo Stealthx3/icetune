@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Illustration only: what a later connector with hosts, limits, caps and a secret would declare. Not a real service.
+manifest: 0
+id: example-radio
+name: Example Radio Directory
+version: 1.2.0
+summary: Stations from a radio directory, one instance per account.
+kind: code
+entry: icetune_example_radio:ExampleRadio
+api: "0.1"
+capabilities: [search, browse, resolve, live]
+content: [station, folder]
+instances: multiple
+auth: none
+settings:
+  - key: api_key
+    type: secret
+    label: API key
+    required: true
+  - key: country
+    type: choice
+    label: Country filter
+    choices:
+      - { value: any, label: Any }
+      - { value: local, label: My country only }
+    default: any
+hosts:
+  - host: api.example.org
+    purpose: Directory search and station details
+# The connector returns station URLs and IceTune fetches them, so the API key's process never contacts those hosts.
+open_hosts:
+  from: [content]
+  schemes: [https, http]
+  ports: any
+  purpose: Station streams, which the directory lists on any host
+limits:
+  requests:
+    - { host: api.example.org, requests: 10, per_seconds: 1, burst: 20 }
+  caps:
+    - { what: units, amount: 10000, period: day, cost: { search: 100, browse: 1, resolve: 1 }, scope: shared }
+    - { what: streams, amount: 1500, period: day, rolling: true }
+license: MIT
+homepage: https://example.org/connector
+terms: https://example.org/terms
+author: Example Author

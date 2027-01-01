@@ -1,0 +1,11 @@
+# Must be refused: hosts missing (an empty list is required to mean no network).
+manifest: 0
+id: broken
+name: Broken
+version: 0.1.0
+kind: code
+entry: broken:Broken
+api: "0.1"
+capabilities: [search]
+content: [track]
+license: MIT

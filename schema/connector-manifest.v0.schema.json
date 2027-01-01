@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Stealthx3/icetune/schema/connector-manifest.v0.schema.json",
+  "title": "IceTune connector manifest, format 0 (proposal, revision 3)",
+  "description": "What a connector declares about itself. IceTune reads `manifest` and `api` first and names a version it can't serve; only then is the rest checked against this schema. Fields are only ever added, as optional ones; each addition raises the connector API's minor, and a manifest that uses it must declare that minor. Every field here is from connector API 0.1. The loader adds checks a schema can't express (docs/proposals/connector-manifest.md, Loader checks).",
+  "type": "object",
+  "additionalProperties": false,
+  "patternProperties": { "^x-[a-z0-9-]+$": true },
+  "required": ["manifest", "id", "name", "version", "kind", "api", "capabilities", "content", "hosts", "license"],
+  "properties": {
+    "manifest": {
+      "description": "The manifest format's version. This schema is format 0; format 1 is frozen with connector API 1 at IceTune 1.0.",
+      "const": 0
+    },
+    "id": {
+      "description": "Stable identifier. Never changes once published. Ids of built-in connectors are reserved. Secrets carry over only through a confirmed Update of the installed connector.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$",
+      "minLength": 2,
+      "maxLength": 48
+    },
+    "name": { "description": "Display name.", "type": "string", "minLength": 1, "maxLength": 64 },
+    "version": {
+      "description": "The connector's own version (Semantic Versioning 2.0.0).",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "summary": { "description": "One line for the Connectors page.", "type": "string", "maxLength": 160 },
+    "kind": {
+      "description": "code: a Python package run in the connector runner. definition: a YAML description of an HTTP API run by IceTune's definition engine (format arrives with the 0.4 beta).",
+      "enum": ["code", "definition"]
+    },
+    "entry": {
+      "description": "Code connectors only: the object IceTune loads, as module:attribute.",
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "api": {
+      "description": "The connector API version needed, MAJOR.MINOR: same major, at least this minor; while the major is 0 the minor must match exactly.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "capabilities": {
+      "description": "What the connector can do. IceTune calls only the operations listed here.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "enum": ["search", "browse", "resolve", "live", "download", "import"] }
+    },
+    "content": {
+      "description": "Kinds of item the connector returns. folder is a browse level that is not media.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "enum": ["track", "album", "artist", "playlist", "station", "podcast", "episode", "folder"] }
+    },
+    "instances": {
+      "description": "single: one instance per IceTune. multiple: several, such as one per account; each has its own settings and vault entries.",
+      "enum": ["single", "multiple"],
+      "default": "single"
+    },
+    "auth": {
+      "description": "Sign-in flow an instance needs. none: nothing beyond its settings (an API key is a secret setting). password and oauth2 are reserved; format 0 refuses to enable them.",
+      "enum": ["none", "password", "oauth2"],
+      "default": "none"
+    },
+    "permissions": {
+      "description": "Extra reach beyond public internet hosts, each flagged on the review screen and granted per instance by the administrator. lan: hosts on the administrator's own network (media servers); reserved in format 0, usable from the 0.4 beta.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["lan"] },
+      "default": []
+    },
+    "settings": {
+      "description": "Settings for each instance, in display order. secret values go to the vault and only to this connector's process.",
+      "type": "array",
+      "default": [],
+      "items": { "$ref": "#/$defs/setting" }
+    },
+    "hosts": {
+      "description": "Every fixed host the connector contacts. The egress gateway refuses its process any other, apart from setting: hosts in open_hosts. An empty list with no open_hosts means no network at all.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/host" }
+    },
+    "open_hosts": {
+      "description": "For sources whose hosts are chosen by people or by content (admin playlists, radio directories, podcast feeds): the gateway allows hosts that come from the listed places, still public addresses only unless lan is granted; public IP addresses are allowed. Flagged on the review screen.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "purpose"],
+      "properties": {
+        "from": {
+          "description": "setting:<key>: a url setting's host, which the connector's process may contact. content: URLs inside items the source returns, such as a playlist's entries or a feed's enclosures; the connector returns them and only IceTune fetches them, never the connector's process.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^(content|setting:[a-z][a-z0-9_]{0,47})$" }
+        },
+        "schemes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/scheme" },
+          "default": ["https"]
+        },
+        "ports": {
+          "description": "any, or a list. Default: the scheme's own port.",
+          "oneOf": [
+            { "const": "any" },
+            { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/port" } }
+          ]
+        },
+        "purpose": { "type": "string", "minLength": 1, "maxLength": 120 }
+      }
+    },
+    "limits": {
+      "description": "The source's published limits. requests: token buckets the gateway enforces. caps: counted allowances shown as quota use, refused once spent.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": { "type": "array", "items": { "$ref": "#/$defs/rate" } },
+        "caps": { "type": "array", "items": { "$ref": "#/$defs/cap" } }
+      }
+    },
+    "resources": {
+      "description": "Code connectors only: what the connector's process may use. The administrator can lower these; IceTune applies its own maximums.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "memory_mb": { "type": "integer", "minimum": 16, "maximum": 1024, "default": 128 },
+        "cpu": { "type": "number", "exclusiveMinimum": 0, "maximum": 2, "default": 0.5 }
+      }
+    },
+    "license": { "description": "The connector's licence, as an SPDX expression.", "type": "string", "minLength": 1, "maxLength": 200 },
+    "homepage": { "type": "string", "maxLength": 300, "pattern": "^https://[^\\s]+$" },
+    "terms": { "description": "The source's terms of use, for the review screen.", "type": "string", "maxLength": 300, "pattern": "^https://[^\\s]+$" },
+    "author": { "type": "string", "maxLength": 128 }
+  },
+  "allOf": [
+    { "if": { "properties": { "kind": { "const": "code" } } }, "then": { "required": ["entry"] } },
+    { "if": { "properties": { "kind": { "const": "definition" } } }, "then": { "not": { "anyOf": [{ "required": ["entry"] }, { "required": ["resources"] }] } } }
+  ],
+  "$defs": {
+    "scheme": { "enum": ["https", "http", "wss", "ws"] },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "setting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "type", "label"],
+      "properties": {
+        "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$" },
+        "type": { "enum": ["string", "secret", "integer", "boolean", "choice", "url", "path"] },
+        "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "help": { "type": "string", "maxLength": 300 },
+        "required": { "type": "boolean", "default": false },
+        "default": { "type": ["string", "integer", "boolean"] },
+        "choices": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value", "label"],
+            "properties": { "value": { "type": "string" }, "label": { "type": "string" } }
+          }
+        },
+        "minimum": { "type": "integer" },
+        "maximum": { "type": "integer" }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "choice" } } }, "then": { "required": ["choices"] }, "else": { "not": { "required": ["choices"] } } },
+        { "if": { "properties": { "type": { "const": "secret" } } }, "then": { "not": { "required": ["default"] } } },
+        { "if": { "properties": { "type": { "enum": ["integer"] } } }, "then": { "properties": { "default": { "type": "integer" } } } },
+        { "if": { "properties": { "type": { "enum": ["boolean"] } } }, "then": { "properties": { "default": { "type": "boolean" } } } },
+        { "if": { "properties": { "type": { "enum": ["string", "choice", "url", "path"] } } }, "then": { "properties": { "default": { "type": "string" } } } },
+        { "if": { "properties": { "type": { "const": "path" } } }, "then": { "properties": { "default": { "not": { "pattern": "(^/|(^|/)\\.\\.(/|$))" } } } } }
+      ]
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "purpose"],
+      "properties": {
+        "host": {
+          "description": "A DNS name, lowercase; a leading *. matches exactly one more label and may not sit on a public suffix (checked by the loader against the Public Suffix List). IP addresses are refused.",
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^(\\*\\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59})$"
+        },
+        "schemes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/scheme" }, "default": ["https"] },
+        "ports": { "description": "Default: the schemes' own ports.", "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/port" } },
+        "purpose": { "description": "Why the connector contacts it, for the review screen.", "type": "string", "minLength": 1, "maxLength": 120 }
+      }
+    },
+    "rate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests", "per_seconds"],
+      "properties": {
+        "host": { "description": "A declared host this applies to; all of them when left out.", "type": "string" },
+        "requests": { "type": "integer", "minimum": 1 },
+        "per_seconds": { "type": "number", "exclusiveMinimum": 0 },
+        "burst": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "cap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["what", "amount", "period"],
+      "properties": {
+        "what": { "description": "What is counted. units: an abstract quota that operations spend through cost.", "enum": ["streams", "downloads", "requests", "units"] },
+        "amount": { "type": "integer", "minimum": 1 },
+        "period": { "enum": ["hour", "day", "week", "month"] },
+        "rolling": { "description": "true: a sliding window; false: resets at the period's start in UTC.", "type": "boolean", "default": false },
+        "cost": {
+          "description": "For units: how many each operation spends; at least one.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "search": { "type": "integer", "minimum": 0 },
+            "browse": { "type": "integer", "minimum": 0 },
+            "resolve": { "type": "integer", "minimum": 0 },
+            "live": { "type": "integer", "minimum": 0 },
+            "download": { "type": "integer", "minimum": 0 },
+            "import": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "scope": {
+          "description": "instance: each instance (account) has its own allowance. shared: all instances share one, as with a single app key.",
+          "enum": ["instance", "shared"],
+          "default": "instance"
+        }
+      },
+      "if": { "properties": { "what": { "const": "units" } } },
+      "then": { "required": ["cost"] },
+      "else": { "not": { "required": ["cost"] } }
+    }
+  }
+}

@@ -35,4 +35,18 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   gets its own user id — _why:_ the spike's rule, fixed before the run: the runner adds 26 µs to a resolve (limit
   1 ms) and relays about 2,500 MB/s (minimum 50), while a hostile connector in IceTune's own container reached the
   vault file, IceTune's secrets and the outside directly. The runner stopped all three but still reached the admin API
-  (`spike/connector-runner/README.md`)
+  (`spike/connector-runner/README.md`). The way outside was tried by name only, so failed name lookup alone would
+  explain that result; F1's isolation test also tries addresses
+- **2026-12-31** · decision · coordinating session (owner may veto) · Connector manifest: a new field raises the
+  connector API's minor; the connector returns content URLs and IceTune fetches them through the gateway, while the
+  connector's process reaches only `hosts` and `setting:` hosts; secrets carry over only through a confirmed Update;
+  the gateway's host, address and redirect checks move from F3 to F2 — _why:_ second review of icetune#3: a radio
+  connector's secret must not be able to reach any other host directly, and F2's playlists connector needs open hosts
+- **2026-12-31** · decision · coordinating session (owner may veto) · In the connector runner, a small launcher starts
+  each connector under a user id of its own and then drops every right for good. If the isolation test shows that one
+  connector can still reach another's memory, files or port, each connector gets its own container instead — _why:_
+  one container per connector asks too much of a home server; the proof comes before anything is built on it
+- **2026-12-31** · decision · session (owner may veto) · The runner gets no network (`network_mode: none`) instead of
+  an internal one. Connectors reach the gateway through a loopback socket that the launcher hands to IceTune, and
+  IceTune commands the launcher over a Unix socket on a shared volume (built and tested in icetune#8) — _why:_ on an
+  internal network the admin port and the Docker host's bridge address stay reachable unless each is closed separately

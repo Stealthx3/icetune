@@ -1,0 +1,13 @@
+# Must be refused: a scheme the gateway does not speak.
+manifest: 0
+id: broken
+name: Broken
+version: 0.1.0
+kind: code
+entry: broken:Broken
+api: "0.1"
+capabilities: [search]
+content: [track]
+license: MIT
+hosts:
+  - {host: files.example.org, purpose: Test, schemes: [ftp]}

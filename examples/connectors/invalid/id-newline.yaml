@@ -1,0 +1,12 @@
+# Must be refused: an id with a trailing newline.
+manifest: 0
+id: "broken\n"
+name: Broken
+version: 0.1.0
+kind: code
+entry: broken:Broken
+api: "0.1"
+capabilities: [search]
+content: [track]
+license: MIT
+hosts: []
