@@ -19,7 +19,7 @@ def manifest(**more):
 
 OPEN = manifest(
     open_hosts={"from": ["content", "setting:feed"], "schemes": ["https", "http"], "ports": "any", "purpose": "P"},
-    settings=[{"key": "feed", "type": "url", "label": "F"}])
+    settings=[{"key": "feed", "type": "url", "label": "F"}], headers=["X-Key"])
 CLOSED = manifest()
 FEED = {"feed": "https://feeds.example.com:8443/list"}
 

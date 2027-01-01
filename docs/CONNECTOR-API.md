@@ -50,7 +50,8 @@ unreachable, and IceTune's log has the reason. [`EGRESS.md`](EGRESS.md) has the 
 
 - GET, HEAD and POST; at most 256 KiB sent, 2 MiB received and 15 seconds. More than 8 questions at once wait.
 - Redirects are followed, but only to the manifest's own hosts. Headers don't go along to another origin.
-- `Host`, `User-Agent` and `Accept-Encoding` are IceTune's. Of other headers, common ones and `X-…` are allowed.
+- `Host`, `User-Agent` and `Accept-Encoding` are IceTune's. Of other headers, common ones are allowed, and the
+  `X-…` headers that the manifest names under `headers`.
 - There is no cookie store: what a source sets stands in `headers`, and the connector sends it back itself.
 
 ## What IceTune checks

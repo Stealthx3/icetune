@@ -5,7 +5,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from icetune import sdk
-from icetune.manifest import Manifest
+from icetune.manifest import HEADER_NAME, Manifest
 from icetune.runtime import urls
 
 CODECS = {"flac", "opus", "vorbis", "mp3", "aac", "alac", "pcm", "other"}
@@ -13,11 +13,10 @@ CONTAINER = re.compile(r"[a-z0-9]{1,20}")  # it ends up in a header of the clien
 ISRC = re.compile(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")
 MBID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 MBID_OF = {"recording", "track", "release", "release_group", "artist"}
-HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
-# What a connector may send. The rest belongs to the connection or to IceTune, or could mislead a server behind a proxy.
+# What any connector may send, besides the X-… headers that its manifest names. The rest belongs to the connection or to
+# IceTune, or could mislead a server behind a proxy.
 HEADERS = {"accept", "accept-language", "authorization", "client-id", "content-type", "cookie", "if-modified-since",
            "if-none-match", "origin", "referer", "api-key", "apikey", "token"}
-REFUSED_X = re.compile(r"x-(forwarded|original|rewrite|real|client-ip|http|method|host|proxy|cluster|remote).*")
 
 
 class ResultError(Exception):
@@ -112,7 +111,7 @@ class Checker:
                 own = urls.check(self.manifest, data.get("url"), self.settings, self.secrets)
             except urls.UrlError as err:
                 raise ResultError(f"source: the URL {err}") from None
-            return sdk.Url(data["url"], headers(data.get("headers")) if own else {})
+            return sdk.Url(data["url"], headers(data.get("headers"), self.manifest.headers) if own else {})
         if kind == "held" and held:
             if "live" not in self.manifest.capabilities:
                 raise ResultError("source: a held stream needs the capability live")
@@ -252,7 +251,8 @@ def whole(data, name, low, high):
     return None if value is None else int(value)
 
 
-def headers(data) -> dict[str, str]:
+def headers(data, named=()) -> dict[str, str]:
+    """`named` are the manifest's, in lower case."""
     data = mapping(data or {}, "headers")
     if len(data) > 20:
         raise ResultError("headers: at most 20")
@@ -260,8 +260,9 @@ def headers(data) -> dict[str, str]:
         if not HEADER_NAME.fullmatch(name):
             raise ResultError("headers: a name isn't allowed")
         low = name.lower()
-        if low not in HEADERS and (not low.startswith("x-") or REFUSED_X.fullmatch(low)):
-            raise ResultError(f"headers: {name} isn't allowed")
+        if low not in HEADERS and low not in named:
+            more = "; the manifest has to name it under headers" if low.startswith("x-") else ""
+            raise ResultError(f"headers: {name} isn't allowed{more}")
         if not isinstance(value, str) or not re.fullmatch(r"[\x20-\x7e]{0,2000}", value):
             raise ResultError("headers: a value isn't allowed")
     if len({name.lower() for name in data}) < len(data) or sum(len(n) + len(v) for n, v in data.items()) > 8192:

@@ -28,8 +28,8 @@ FEED = manifests.check({**SHELF.data, "id": "feed", "name": "Feed", "instances":
     {"key": "server", "type": "url", "label": "Server"}, {"key": "other", "type": "url", "label": "Other"},
     {"key": "key", "type": "secret", "label": "Key"}, {"key": "note", "type": "string", "label": "Note"}],
     "open_hosts": {"from": ["setting:server", "setting:other"], "purpose": "P"}})
-NET = manifests.check({**SHELF.data, "id": "net", "name": "Net", "hosts": [
-    {"host": "api.example.org", "purpose": "P"}]})
+NET = manifests.check({**SHELF.data, "id": "net"})
+QUIET = manifests.check({**SHELF.data, "id": "quiet", "hosts": []})
 OPEN = manifests.check({**NET.data, "id": "open", "open_hosts": {"from": ["content"], "purpose": "P"}})
 LOUD = manifests.check({**OPEN.data, "id": "loud", "settings": KEYED.data["settings"]})
 OTHER = "http://evil.example"
@@ -81,7 +81,7 @@ def panel(lab, monkeypatch):  # noqa: F811
     def runner(test, **env):
         async def inner(it):
             admin = server.Panel(it.config, it.sup, Reach.of(env))
-            admin.connectors |= {"shelf": SHELF, "keyed": KEYED, "feed": FEED, "net": NET, "open": OPEN,
+            admin.connectors |= {"shelf": SHELF, "keyed": KEYED, "feed": FEED, "net": NET, "quiet": QUIET, "open": OPEN,
                                  "loud": LOUD}
             async with TestClient(Http(admin.app()), cookie_jar=DummyCookieJar()) as http:
                 await test(Browser(it, admin, http))
@@ -613,22 +613,22 @@ def test_what_a_connector_may_send(panel):
 
 def test_what_the_panel_says_about_the_network(panel):
     async def test(it):
-        SHELVES["shelf"], SHELVES["net"] = OnShelf("a"), OnShelf("a")
+        SHELVES["quiet"], SHELVES["net"] = OnShelf("a"), OnShelf("a")
         await it.sign_in()
 
         async def state():
             found = await it.good("GET", "/api/state")
             return found["network"], {i["id"]: i["problem"] for i in found["instances"]}
 
-        await it.good("POST", "/api/instances", {"connector": "shelf", "id": "shelf", "settings": {}})
+        await it.good("POST", "/api/instances", {"connector": "quiet", "id": "quiet", "settings": {}})
         assert (await state())[0] is None  # nothing that uses the network
         await it.good("POST", "/api/instances", {"connector": "net", "id": "net", "settings": {}})
         await until(lambda: it.it.sup.instances["net"].status == "ok")
         warning, problems = await state()
-        assert "ICETUNE_OWN_NETWORKS" in warning and problems == {"shelf": None, "net": None}
+        assert "ICETUNE_OWN_NETWORKS" in warning and problems == {"quiet": None, "net": None}
         it.it.sup.gateway.own = gateway.Own.of({"ICETUNE_OWN_NETWORKS": "x"})
         warning, problems = await state()
-        assert "wrong setting" in warning and problems["shelf"] is None
+        assert "wrong setting" in warning and problems["quiet"] is None
         assert "reaches nothing" in problems["net"] and "ICETUNE_OWN_NETWORKS" in problems["net"]
 
     panel(test)

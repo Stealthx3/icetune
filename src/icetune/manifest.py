@@ -29,6 +29,12 @@ MAX_DEPTH = 16
 MAX_ENTRIES = 200  # in one list or mapping
 MAX_PROBLEMS, MAX_PROBLEM = 20, 300
 DIRECTION_MARKS = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
+# These could make a server behind a proxy take the request for another one or for somebody else's, so no manifest may
+# name them: where it comes from, where it goes, and what the proxy has checked.
+REFUSED_HEADERS = re.compile(
+    r"x-.*(forward|origin|rewrite|override|real-?ip|client-?ip|remote|proxy|cluster|envoy|middleware|host|method"
+    r"|-ip$|-ur[il]$|-path$|scheme|-ssl|-user$|-port$).*", re.IGNORECASE)
 DEFAULT_PORTS = {"https": 443, "wss": 443, "http": 80, "ws": 80}
 
 
@@ -74,6 +80,7 @@ class Manifest:
     multiple: bool
     hosts: tuple[Host, ...]
     open_hosts: OpenHosts | None
+    headers: frozenset[str]  # X-… headers it may send, in lower case
     memory_mb: int
     cpu: float
     data: dict
@@ -272,6 +279,12 @@ def beyond_the_schema(data, built_in):
         key = source.removeprefix("setting:")
         if key != source and settings.get(key, {}).get("type") != "url":
             yield f"open_hosts.from[{i}]: {key} is not a setting of type url"
+    named = [name.lower() for name in data.get("headers", [])]
+    for i, name in enumerate(named):
+        if REFUSED_HEADERS.fullmatch(name):
+            yield f"headers[{i}]: {name} could mislead a server behind a proxy"
+        if name in named[:i]:
+            yield f"headers[{i}]: {name} is there twice"
     declared = {host["host"] for host in data["hosts"]}
     for i, rate in enumerate(data.get("limits", {}).get("requests", [])):
         if "host" in rate and rate["host"] not in declared:
@@ -316,6 +329,7 @@ def build(data) -> Manifest:
         id=data["id"], name=data["name"], version=data["version"], kind=data["kind"], entry=data.get("entry"),
         capabilities=frozenset(data["capabilities"]), content=frozenset(data["content"]),
         multiple=data.get("instances") == "multiple", hosts=tuple(hosts), open_hosts=opened,
+        headers=frozenset(name.lower() for name in data.get("headers", [])),
         memory_mb=resources.get("memory_mb", 128), cpu=resources.get("cpu", 0.5), data=data,
     )
 

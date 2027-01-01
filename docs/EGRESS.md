@@ -25,7 +25,13 @@ ICETUNE_OWN_NETWORKS=home.example.org
 - **If your address changes and has no name,** the hole stays open. Then make sure that your router shows nothing on its
   public address: no remote administration, and no forwarded port for a service without a password.
 
-Until it is set, the panel shows a warning as soon as a connector is set up that uses the network.
+**Only a public IPv4 address protects your home.** Until IceTune knows one, the panel shows a warning as soon as a connector is
+set up that uses the network, and says what is missing. A private range or an IPv6 prefix isn't enough. Neither is a DynDNS
+name that your router or Pi-hole answers with a private address, as many do for devices at home; then add the public address,
+or a name that your own name server doesn't know.
+
+**When connectors reach nothing** because of this setting, the panel says so at each connector that uses the network, and apps
+hear that the administrator has to look at the panel.
 
 ## Who may ask for what
 
@@ -62,7 +68,8 @@ really ends. A name server that never answers costs only the instance that asked
 **Never reached:** everything that isn't public by Python's table, and a few special ranges that it counts as public
 (in `urls.py`), such as the addresses a next router answers to; the networks of IceTune's own interfaces; `ICETUNE_OWN_NETWORKS`; IPv6.
 
-**What a connector hears** is one text for "refused", "no such name" and "can't be reached". The reason is in IceTune's log.
+**What a connector hears** is one text for "refused", "no such name" and "can't be reached". The reason is in IceTune's log,
+with the host and the kind of error, but never the whole address: it may hold a token that the connector got when it signed in.
 How long it took can still tell refused from unreachable. That may reveal which networks are yours, but not which devices
 exist. And a lookup itself carries a name out: little for declared hosts, more for `content`.
 
@@ -81,20 +88,20 @@ IceTune follows at most 5, and each is checked like a new request.
 | --- | --- | --- | --- |
 | Time | 15 seconds in all | 25 to the answer, then 30 of silence | 20 in all |
 | Slowest | | 500 bytes a second, over 30 seconds of waiting | |
-| At once | 8 for each instance, 64 for IceTune | the client API's limits | 4 for IceTune |
+| At once | 8 for each instance, 64 for IceTune | the client API's limits | 2 for each instance, 4 for IceTune |
 | Sent | 256 KiB | nothing | nothing |
 | Received | 2 MiB, counted unpacked | no limit | 10 MB |
 
-- **Connections to one address:** 32 at once, from all instances together.
+- **Connections to one address:** 32 at once from all instances together, and 16 from one.
 - **Memory:** the answer to `fetch` goes on to the connector in pieces of at most 256 KiB as it arrives. IceTune never holds the
   whole.
 - **Packed answers** are unpacked for `fetch` in small steps. For audio and pictures IceTune asks for unpacked data and refuses
   anything else.
-- **Methods:** GET, HEAD and POST. **Headers from the connector:** a list of known ones and `X-…`, without those that could
-  mislead a server behind a proxy; at most 20 and 8 KiB. **Of an answer:** at most 100 and 32 KiB.
+- **Methods:** GET, HEAD and POST. **Headers from the connector:** a list of common ones, and the `X-…` headers that the
+  manifest names under `headers`. It can't name those that could mislead a server behind a proxy. At most 20 and 8 KiB. **Of an answer:** at most 100 and 32 KiB.
 - **IceTune's own:** `Host`, `User-Agent` (`IceTune` and the project's address, without version or any id), `Accept-Encoding`
   and everything about the connection.
-- **Connections are kept** for one instance only and for a minute, and are closed after an answer that wasn't read to its end.
+- **Connections are kept** for one instance only and for 15 seconds, and are closed after an answer that wasn't read to its end.
   No cookies, no proxy from the environment, no `.netrc`, TLS 1.2 or later.
 
 ## What comes later

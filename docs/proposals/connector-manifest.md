@@ -71,6 +71,7 @@ version it declares:
 | `settings` | no | The settings form for each instance |
 | `hosts` | yes | Fixed hosts, each with `schemes` (default `https`), `ports` (default: the schemes' own) and a `purpose` (required). An empty list with no `open_hosts` means no network at all |
 | `open_hosts` | no | Hosts chosen by people or content (see below) |
+| `headers` | no | `X-…` request headers the connector sends to its own hosts, such as `X-Api-Key`, at most 10. Any other `X-…` header is refused, and those that could mislead a server behind a proxy can't be named |
 | `limits` | no | `requests`: token buckets, per host or for all hosts. `caps`: counted allowances |
 | `resources` | no, `code` only | `memory_mb` (32 to 1024, default 128) and `cpu` (default 0.5). The administrator can lower them; IceTune caps them. `memory_mb` is enforced per connector; `cpu` is a request the runner can't enforce yet, because its launcher only has the container's total |
 | `license` | yes | SPDX expression |

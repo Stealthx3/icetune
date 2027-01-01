@@ -56,6 +56,10 @@ def text(data: dict, name: str, most: int = 100) -> str:
     return value
 
 
+def networked(manifest) -> bool:
+    return bool(manifest and (manifest.hosts or manifest.open_hosts))
+
+
 def sends(manifest) -> dict | None:
     """What to know before adding a connector that may return any address."""
     if not manifest.open_hosts or not manifest.open_hosts.content:
@@ -250,8 +254,7 @@ class Panel:
 
     def reaching(self) -> bool:
         """Whether any instance may use the network."""
-        manifests = [instance.manifest for instance in self.supervisor.instances.values() if instance.manifest]
-        return any(m.hosts or m.open_hosts for m in manifests)
+        return any(networked(instance.manifest) for instance in self.supervisor.instances.values())
 
     def shown(self, name, instance, kept) -> dict:
         """Without secrets: only which of them are set, and of an address that holds one the rest. What the terminal
@@ -267,6 +270,8 @@ class Panel:
             problem = "It was removed from the terminal, and runs until IceTune starts again or you remove it here."
         else:
             problem = instance.problem
+            if not problem and networked(manifest) and (why := self.supervisor.gateway.own.cut_off()):
+                problem = f"It reaches nothing. {why}"
         return {"id": name, "name": title, "connector": connector, "problem": problem,
                 "status": shown_status(instance) if instance else "disabled", "known": bool(kept and manifest),
                 "settings": {k: v for k, v in values.items() if k not in secret},

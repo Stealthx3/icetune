@@ -28,7 +28,7 @@ PRIVATE = "10.0.0.5"  # pii-scan: allow (a private address that must be refused)
 BOTH = ["https", "http"]
 MANIFEST = manifests.check({
     "manifest": 0, "id": "odd", "name": "Odd", "version": "1.0.0", "kind": "code", "entry": "a:B", "api": "0.1",
-    "capabilities": ["search", "resolve"], "content": ["track"], "license": "MIT",
+    "capabilities": ["search", "resolve"], "content": ["track"], "license": "MIT", "headers": ["X-Key", "X-A"],
     "hosts": [{"host": h, "schemes": BOTH, "purpose": "P"} for h in ("api.example.org", "two.example.org")],
     "settings": [{"key": "feed", "type": "url", "label": "F"}],
     "open_hosts": {"from": ["content", "setting:feed"], "schemes": BOTH, "ports": "any", "purpose": "P"}})
@@ -211,7 +211,7 @@ def test_a_name_that_leads_to_a_refused_address(world, address):
 def test_the_lookup_refuses_alone(world, address):
     async def test(it):
         it.names["api.example.org"] = [address]
-        it.gateway.socket = lambda info: socket.socket(*info[:3])
+        it.gateway.socket = lambda info, line: socket.socket(*info[:3])
         await it.refused(match="must not be reached")
         assert not it.connects
 
@@ -718,14 +718,14 @@ def test_the_setting(world):
     def own(text):
         return Own.of({"ICETUNE_OWN_NETWORKS": text}, connected=list)
 
-    assert own("").warning() == gateway.UNSET and "DynDNS" in gateway.UNSET
+    assert own("").warning() == gateway.UNSET and "DynDNS" in gateway.UNSET and own("").cut_off() is None
     assert own(f"{HOME}, {NEAR} 2001:db8::/56 home.example.org").warning() is None  # pii-scan: allow (documentation)
     for bad in ("x", "https://home.example.org", "0.0.0.0/0", "11.0.0.300",  # pii-scan: allow (wrong)
                 "::/0"):
-        assert "wrong setting" in own(bad).warning()
+        assert "wrong setting" in own(bad).warning() == own(bad).cut_off()
 
     async def test(it):
-        await it.refused(match="wrong setting")
+        await it.refused(match="wrong setting", text=gateway.CUT_OFF)
         assert not it.connects and not it.asked
 
     world(test, own("x"))
@@ -761,10 +761,10 @@ def test_the_home_s_name(world, caplog):
 
     async def test(it):
         own = it.gateway.own
-        await it.refused(match="has no address yet")
+        await it.refused(match="has no address yet", text=gateway.CUT_OFF)
         assert "has no address right now" in own.warning() and not it.connects
         answers["home.example.org"] = [WEB]
-        await it.refused(match="has no address yet")  # asked again only after a while
+        await it.refused(match="has no address yet", text=gateway.CUT_OFF)  # asked again only after a while
         own.next = 0
         await it.refused(match="must not be reached")
         assert own.warning() is None
@@ -821,7 +821,7 @@ def test_a_connector_s_question(run, caplog):  # noqa: F811
 
     run(test)
     assert f"a request failed: {PRIVATE} must not be reached; [secret]" in caplog.text
-    assert "a fault in IceTune: ZeroDivisionError: [secret]" in caplog.text
+    assert "a fault in IceTune: ZeroDivisionError in send, line" in caplog.text
 
 
 def test_a_connector_that_ends_in_the_middle_of_a_request(run):  # noqa: F811
