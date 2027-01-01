@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The panel over HTTP: who gets in, and what each change does."""
 import asyncio
+import base64
 import json
 import re
 import sqlite3
@@ -12,6 +13,7 @@ from test_api import SHELF, SHELVES, Http, OnShelf, lab, until  # noqa: F401 - l
 
 from icetune import __main__ as command
 from icetune import manifest as manifests
+from icetune import sdk
 from icetune.admin import reach, server, store
 from icetune.admin.reach import Reach, ReachError
 from icetune.admin.store import TERMINAL, Admins
@@ -21,6 +23,10 @@ KEYED = manifests.check({**SHELF.data, "id": "keyed", "name": "Keyed", "instance
     {"key": "key", "type": "secret", "label": "Key", "required": True},
     {"key": "size", "type": "integer", "label": "Size", "default": 5},
     {"key": "extra", "type": "secret", "label": "Extra"}]})
+FEED = manifests.check({**SHELF.data, "id": "feed", "name": "Feed", "instances": "multiple", "settings": [
+    {"key": "server", "type": "url", "label": "Server"}, {"key": "other", "type": "url", "label": "Other"},
+    {"key": "key", "type": "secret", "label": "Key"}, {"key": "note", "type": "string", "label": "Note"}],
+    "open_hosts": {"from": ["setting:server", "setting:other"], "purpose": "P"}})
 OTHER = "http://evil.example"
 
 
@@ -70,7 +76,7 @@ def panel(lab, monkeypatch):  # noqa: F811
     def runner(test, **env):
         async def inner(it):
             admin = server.Panel(it.config, it.sup, Reach.of(env))
-            admin.connectors |= {"shelf": SHELF, "keyed": KEYED}
+            admin.connectors |= {"shelf": SHELF, "keyed": KEYED, "feed": FEED}
             async with TestClient(Http(admin.app()), cookie_jar=DummyCookieJar()) as http:
                 await test(Browser(it, admin, http))
 
@@ -460,6 +466,74 @@ def test_an_optional_secret_can_be_removed(panel):
     panel(test)
 
 
+def test_secrets_are_asked_for_again_when_an_address_changes(panel):
+    async def test(it):
+        SHELVES["one"] = OnShelf("a")
+        await it.sign_in()
+
+        async def change(**values):
+            status, said = await it.ask("PUT", "/api/instances/one", {"settings": values})
+            stored, = it.it.config.instances()
+            return status, set(said.get("fields", ())), stored.settings
+
+        first = {"server": "https://a.example.org/x", "key": "k3y-value"}
+        await it.good("POST", "/api/instances", {"connector": "feed", "id": "one", "settings": first})
+        assert await change(server=first["server"], note="n") == (200, set(), first | {"note": "n"})
+        kept = first | {"note": "n"}
+        for address in ("https://b.example.org/x", "http://a.example.org/x", "https://a.example.org:444/x",
+                        "https://a.example.org/y"):
+            assert await change(server=address) == (400, {"settings.key"}, kept), address
+            assert it.it.sup.instances["one"].settings == kept
+        assert await change(server=first["server"], other="https://b.example.org/") == (400, {"settings.key"}, kept)
+        new = {"server": "https://b.example.org/x", "key": "other-key"}
+        assert await change(**new) == (200, set(), new)
+        assert await change() == (200, set(), {"key": "other-key"})  # no address: nowhere new to go
+        assert await change(server="https://c.example.org/", key=None) == (
+            200, set(), {"server": "https://c.example.org/"})
+        assert await change(server="https://d.example.org/") == (200, set(), {"server": "https://d.example.org/"})
+
+    panel(test)
+
+
+def test_an_address_with_a_password_is_a_secret(panel, caplog):
+    async def test(it):
+        shelf = SHELVES["one"] = OnShelf("a")
+        await it.sign_in()
+        login = "someone:hunter2x"
+        address = f"https://{login}@radio.example.org/list.m3u?token=t0ken-value&kind=playlist"
+
+        async def shown():
+            state = await it.good("GET", "/api/state")
+            assert not any(part in str(state) for part in ("hunter2x", "t0ken-value", "someone"))
+            instance, = state["instances"]
+            return instance
+
+        await it.good("POST", "/api/instances", {"connector": "feed", "id": "one", "settings": {
+            "server": address, "other": "https://plain.example.org/list.m3u"}})
+        one = await shown()
+        assert one["secrets"] == ["server"] and one["settings"] == {"other": "https://plain.example.org/list.m3u"}
+        assert one["addresses"] == {"server": "https://…@radio.example.org/list.m3u?token=…&kind=…"}
+        await it.good("PUT", "/api/instances/one", {"settings": {"note": "n"}})  # not sent: it stays
+        assert it.it.config.instances()[0].settings == {"server": address, "note": "n"}
+        assert "hunter2x" not in repr(it.it.config.instances())
+        await until(lambda: it.it.sup.instances["one"].status == "ok")
+        assert it.it.sup.instances["one"].settings["server"] == address  # the connector needs all of it
+
+        basic = base64.b64encode(login.encode()).decode()
+        shelf.acts = {"search": sdk.ConnectorError(f"no {address} with {basic}"), "metadata": ValueError(address)}
+        _, _, said = await it.it.ask("/api/v1/search?q=x")
+        item = it.it.register.remember("one", [("a", {
+            "kind": "track", "title": "a", "duration": None, "live": False, "playable": True}, None)])[0].id
+        _, _, also = await it.it.ask(f"/api/v1/items/{item}/metadata")
+        for text in (str(said), str(also), caplog.text, str(await shown())):
+            assert not any(part in text for part in ("hunter2x", "t0ken-value", basic))
+        assert "ValueError: https://[secret]" in caplog.text
+        await it.good("PUT", "/api/instances/one", {"settings": {"server": None}})
+        assert it.it.config.instances()[0].settings == {}
+
+    panel(test)
+
+
 def test_errors_name_their_fields(panel):
     async def test(it):
         await it.sign_in()
@@ -566,3 +640,16 @@ def test_the_page_loads_nothing_from_elsewhere():
     for file, _ in server.PAGE.values():
         text = (server.WEB / file).read_text()
         assert not re.search(r"https?://|//[a-z]+\.|@import|innerHTML|insertAdjacentHTML|eval\(", text), file
+
+
+def test_no_password_on_the_command_line(tmp_path, monkeypatch):
+    monkeypatch.setenv("ICETUNE_DATA", str(tmp_path))
+    monkeypatch.setattr(command, "built_in", lambda: {"feed": FEED})
+    add = ["instance", "add", "one", "feed", "--set"]
+    with pytest.raises(SystemExit, match="server: this address may hold") as caught:
+        command.main([*add, "server=https://a.example.org/?token=t0ken-value"])
+    assert "t0ken-value" not in str(caught.value)
+    command.main([*add, "server=https://a.example.org/list.m3u"])  # control
+    config = Config(tmp_path)
+    assert [i.settings for i in config.instances()] == [{"server": "https://a.example.org/list.m3u"}]
+    config.close()

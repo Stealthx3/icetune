@@ -35,7 +35,9 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [x] Item schema (`docs/ITEMS.md`): artists, album, track number and more as optional fields of list entries; a register
       of each source's entries that can join them into one item and split them again with stable ids
 - [ ] Joining entries by exact ids (ISRC and MBID clusters). An ISRC alone isn't enough: the release has to fit as well.
-      Comes with the choice of source
+      Comes with the choice of source. Before the first join (review of icetune#20): take `mbid` together key by key, with
+      `release`, `track` and `release_group` from the same source as the album; and let sources that are still there
+      decide title, tags and picture, not one that is gone
 - [ ] Per-user library manifest with a change feed clients sync from
 - [ ] Tokened stream endpoint (F1 has it for files and held streams; addresses need the gateway): reports the source format, accepts a requested output format
 - [ ] Play-time source selection with runtime fallback to the next source
@@ -48,10 +50,10 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       contract has to say first which port is whose. Before it uses `urls.public()`: accept only `2000::/3` of IPv6
       (after the check for a carried IPv4 address), because Python counts `fec0::/10` as public. Settle whether a
       connector's headers may go over `http` to the host of an `https` setting
-- [ ] Before any connector gets network access: the admin panel asks for a stored secret again when the address it goes
+- [x] Before any connector gets network access: the admin panel asks for a stored secret again when the address it goes
       to changes. Otherwise a stolen session could have it sent elsewhere (review of icetune#15)
-- [ ] Admin M3U, PLS and XSPF playlists as the first real source. Before it: treat a password inside a `url` setting as
-      a secret
+- [x] A password or key inside a `url` setting is a secret
+- [ ] Admin M3U, PLS and XSPF playlists as the first real source
 - [ ] Before audio is served to several people: read and write the databases outside the event loop, so that a slow disk
       or a lock doesn't stall the sound
 - [ ] Request limits for each client, with artwork and searches at once (an image request holds up to 10 MB, and 32 slow

@@ -223,7 +223,9 @@ function fields(prefix, connector, known) {
   return connector.settings.flatMap((setting) => {
     const id = `${prefix}-${setting.key}`;
     const value = known?.settings[setting.key] ?? (known ? undefined : setting.default);
-    const hint = setting.help ? make("span", { class: "quiet", id: `${id}-help` }, setting.help) : null;
+    const address = known?.addresses[setting.key];
+    const help = [setting.help, address ? `Set now: ${address}` : null].filter(Boolean).join(" ");
+    const hint = help ? make("span", { class: "quiet", id: `${id}-help` }, help) : null;
     const common = { id, "data-key": setting.key, "data-type": setting.type, "data-field": `settings.${setting.key}`,
       "aria-describedby": hint ? `${id}-help` : null };
     let field, clearing = null;
@@ -236,9 +238,9 @@ function fields(prefix, connector, known) {
           it.label || it.value)));
     } else {
       const secret = setting.type === "secret";
-      const set = secret && known?.secrets.includes(setting.key);
+      const set = known?.secrets.includes(setting.key);
       field = make("input", { ...common, type: secret ? "password" : setting.type === "integer" ? "number" : "text",
-        value: secret ? null : value, min: setting.minimum, max: setting.maximum, autocomplete: "off",
+        value: secret || set ? null : value, min: setting.minimum, max: setting.maximum, autocomplete: "off",
         placeholder: set ? "Set. Empty keeps it" : setting.default, required: Boolean(setting.required) && !set
           && setting.default === undefined });
       if (set && !setting.required) {

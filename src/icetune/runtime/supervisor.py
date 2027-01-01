@@ -55,7 +55,7 @@ class Instance:
         self.settings = settings.resolve(manifest, values)
         self.secrets = settings.secrets(manifest, self.settings)
         self.folder = Folder(supervisor.extensions / manifest.id)
-        self.redact = urls.Redactor(self.secrets)
+        self.redact = urls.Redactor(settings.secrets(manifest, self.settings, possible=True))
         self.checker = results.Checker(manifest, self.settings, self.secrets, self.log)
         self.channel = None
         self.title = manifest.name  # what people see; the administrator may give it another one

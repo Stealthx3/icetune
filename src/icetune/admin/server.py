@@ -238,11 +238,11 @@ class Panel:
         })
 
     def shown(self, name, instance, kept) -> dict:
-        """Without secrets: only which of them are set. What the terminal changed counts after a restart, so an instance
-        can be only running or only in the settings."""
+        """Without secrets: only which of them are set, and of an address that holds one the rest. What the terminal
+        changed counts after a restart, so an instance can be only running or only in the settings."""
         connector = kept.connector if kept else instance.connector
         manifest, values = self.connectors.get(connector), dict(kept.settings) if kept else {}
-        secret = {key for key in values if not manifest or key in self.secret_keys(manifest)}
+        secret = settings.hidden(manifest, values) if manifest else dict.fromkeys(values)
         title = kept and kept.name or (instance.title if instance else manifest.name if manifest else connector)
         if not instance:
             problem = "Added from the terminal. It runs when IceTune starts again, or when you save it here."
@@ -252,11 +252,8 @@ class Panel:
             problem = instance.problem
         return {"id": name, "name": title, "connector": connector, "problem": problem,
                 "status": shown_status(instance) if instance else "disabled", "known": bool(kept and manifest),
-                "settings": {k: v for k, v in values.items() if k not in secret}, "secrets": sorted(secret)}
-
-    @staticmethod
-    def secret_keys(manifest) -> set[str]:
-        return {s["key"] for s in manifest.data.get("settings", []) if s["type"] == "secret"}
+                "settings": {k: v for k, v in values.items() if k not in secret}, "secrets": sorted(secret),
+                "addresses": {k: address for k, address in secret.items() if address}}
 
     # Apps
 
@@ -282,17 +279,23 @@ class Panel:
 
     def wanted(self, data: dict, manifest, before: dict) -> tuple[str | None, dict]:
         """Name and settings as the form sends them. An empty field counts as not set. A secret that isn't sent stays as
-        it was; one sent empty is removed."""
+        it was; one sent empty is removed. The same goes for an address with a secret in it. When an address changes,
+        the secrets have to be entered again: a stolen session could otherwise have them sent to a place of its own."""
         values = data.get("settings")
         if not isinstance(values, dict):
             raise unfit({"settings": "must be an object"})
-        kept = {key: before[key] for key in self.secret_keys(manifest) if key in before and key not in values}
+        hidden = settings.hidden(manifest, before)
+        kept = {key: before[key] for key in hidden if key not in values}
         values = {key: value for key, value in values.items() if value not in (None, "")} | kept
         try:
             settings.resolve(manifest, values)
         except settings.SettingsError as err:
             raise unfit({f"settings.{key}": wrong for key, _, wrong in (
                 problem.partition(": ") for problem in err.problems)}) from None
+        again = [key for key in kept if hidden[key] is None]
+        if again and settings.moved(manifest, before, values):
+            raise unfit({f"settings.{key}": "enter it again, because an address changes that it may be sent to"
+                         for key in again})
         return text(data, "name") if data.get("name") else None, values
 
     async def add_instance(self, request, session):

@@ -9,7 +9,7 @@ import os
 import secrets
 import sqlite3
 from base64 import urlsafe_b64encode
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 SCOPES = ("catalogue", "stream", "download", "record", "import")
@@ -97,7 +97,7 @@ class InstanceConfig:
     id: str
     connector: str
     name: str | None
-    settings: dict
+    settings: dict = field(repr=False)  # may hold secrets
 
 
 class Config:

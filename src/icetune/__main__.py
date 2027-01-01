@@ -141,6 +141,9 @@ def change_instances(config: Config, args):
                 sys.exit(f"{key}: secrets don't belong on a command line; enter it on the panel")
             values[key] = json.loads(value) if kinds.get(key) in ("integer", "boolean") else value
         settings.resolve(manifest, values)
+        for key in settings.hidden(manifest, values):
+            sys.exit(f"{key}: this address may hold a password or key, and secrets don't belong on a command line; "
+                     "enter it on the panel")
         config.add_instance(args.id, args.connector, args.name, values)
         Admins(config).note(TERMINAL, "added a connector", f"{args.id} ({args.connector})")
     elif args.action == "list":
