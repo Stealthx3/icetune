@@ -32,6 +32,18 @@ TOO_OPEN = {
     "the host's shared memory as a volume": ('volumes: ["/dev/shm:/dev/shm"]', "ipc/volumes"),
 }
 NOTICE = "/usr/share/licenses/icetune/THIRD-PARTY-NOTICES.txt"
+SORT = """
+import sqlite3
+db = sqlite3.connect('/data/sort.db')
+db.execute('CREATE TABLE t (a)')
+db.execute('WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60000) '
+           'INSERT INTO t SELECT hex(randomblob(500)) FROM n')
+db.execute('CREATE INDEX i ON t (a)')
+db.close()
+import os
+os.remove('/data/sort.db')
+print('fine')
+"""
 failures = []
 
 
@@ -87,6 +99,7 @@ def setting_up() -> str:
     up()
     until("starts on an empty data folder, with the real runner", "ok")
     check("lets nobody in without a token", get("/api/v1/browse")[0] == 401)
+    check("SQLite can sort more than /tmp holds", inside("icetune", SORT, fine=False) == "fine")
     command = ("exec", "-T", "icetune", "python", "-m")
     compose(*command, "icetune.connectors.fixture.library", "/extensions/fixture/fixtures")
     compose(*command, "icetune", "instance", "add", "fixture", "fixture", "--name", "Test files")

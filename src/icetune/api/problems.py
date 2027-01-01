@@ -22,6 +22,7 @@ TYPES = {
     "internal-error": (500, "A fault in IceTune"),
     "not-implemented": (501, "Not built in this version"),
     "source-failed": (502, "The source failed"),
+    "register-full": (507, "IceTune's register is full"),
 }
 
 

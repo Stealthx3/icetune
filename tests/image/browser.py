@@ -181,6 +181,10 @@ def panel(page, address, new_code, check, status_with):
     page.look("panel-3-adding")
     page.write("adding-name", "Test files")
     page.press("Add connector")
+    page.find("//*[@id='used-before']//button[.='Use fixture-2 instead']")
+    check("browser: an id that was used before is asked about", "was used before" in page.text("used-before"))
+    check("browser: the question fits a phone", page.look("panel-8-used-before", 360))
+    page.press("Go on with fixture")
     page.find("//li[contains(., 'Test files')]//*[contains(@class, 'ok')]", 30)
     check("browser: a connector can be removed and added", True)
     page.press("Code for another device")
@@ -286,10 +290,10 @@ def secret_settings(page, address, code, check, update):
 
 
 def silent(page, check):
-    """Refused codes, tokens and names are expected. Anything else, such as what the content policy blocks,
-    isn't."""
+    """Refused codes, tokens and names, and an id used before, are expected. Anything else, such as what the content
+    policy blocks, isn't."""
     said = [line["message"] for line in page.ask("POST", "/se/log", {"type": "browser"})]
-    other = [line for line in said if not any(f"status of {n}" in line for n in (400, 401, 403))]
+    other = [line for line in said if not any(f"status of {n}" in line for n in (400, 401, 403, 409))]
     check("browser: no error on the page", not other, other)
 
 

@@ -13,7 +13,7 @@ import icetune
 from icetune.admin.reach import PLAIN, Reach
 from icetune.admin.store import LIFE, Admins
 from icetune.api.server import MAX_BODY, add_headers, shown_status
-from icetune.api.store import SCOPES, Config
+from icetune.api.store import SCOPES, Config, Register
 from icetune.runner.launcher import INSTANCE
 from icetune.runtime import settings
 from icetune.runtime.results import clean
@@ -33,15 +33,19 @@ HEADERS = {
 HTTPS_HEADERS = {"Cross-Origin-Opener-Policy": "same-origin"}  # over HTTP browsers ignore it, and say so
 clock = time.monotonic
 KEY = "X-IceTune-Key"
+FULL = ("IceTune's register is full of entries that apps have opened, so connectors can add no new ones. What is "
+        "there goes on working.")
+USED = ("“{}” was used before with this connector. With the same id, what apps saved from it works again. That is "
+        "right for the same source. For another one, such as another server, take a new id.")
 FINISH = 2  # seconds for changes that are under way when IceTune ends
 SECURE = web.RequestKey("secure", bool)  # whether the browser used HTTPS
 
 
 class Refused(Exception):
-    def __init__(self, status: int, text: str, fields: dict | None = None):
+    def __init__(self, status: int, text: str, fields: dict | None = None, **more):
         """`fields` says what is wrong with single ones, so that the page can show it there."""
         super().__init__(text)
-        self.status, self.answer = status, {"error": text} | ({"fields": fields} if fields else {})
+        self.status, self.answer = status, {"error": text} | ({"fields": fields} if fields else {}) | more
 
 
 def unfit(fields: dict[str, str]) -> Refused:
@@ -85,8 +89,8 @@ def browser_name(agent: str) -> str:
 
 
 class Panel:
-    def __init__(self, config: Config, supervisor: Supervisor, reach: Reach):
-        self.config, self.supervisor, self.reach = config, supervisor, reach
+    def __init__(self, config: Config, supervisor: Supervisor, reach: Reach, register: Register):
+        self.config, self.supervisor, self.reach, self.register = config, supervisor, reach, register
         self.admins = Admins(config)
         self.connectors = built_in()
         self.changing = asyncio.Lock()  # one change to the instances at a time
@@ -258,6 +262,7 @@ class Panel:
             "warning": None if request[SECURE] or self.reach.local else PLAIN,
             "network": own.warning() if reaching else None,
             "home": own.home() if reaching else [],
+            "register": FULL if self.register.full else None,
             "runner": "ok" if self.supervisor.launcher else "failed",
             "scopes": SCOPES,
             "clients": [{"id": c.id, "name": c.name, "scopes": c.scopes} for c in clients],
@@ -367,6 +372,8 @@ class Panel:
             name, values = self.wanted(data, manifest, {})
             if id in self.supervisor.instances:
                 raise Refused(409, "That id is taken.", {"id": "is taken"})
+            if not data.get("again") and self.config.used_before(id, manifest.id):
+                raise Refused(409, USED.format(id), before={"free": self.config.free_id(id)})
             try:
                 self.config.add_instance(id, manifest.id, name, values)
             except sqlite3.IntegrityError:

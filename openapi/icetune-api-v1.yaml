@@ -29,7 +29,8 @@ info:
     - A list that was `partial` on any of its pages isn't complete. Never remove anything because such a list doesn't
       have it. Once a page is `partial`, every later page of that list is, too.
     - An empty page and a failure never look alike: when no connector instance could answer, the request fails with
-      502 `source-failed` (or 429 `rate-limited`) instead of returning an empty list.
+      502 `source-failed` (or 429 `rate-limited`) instead of returning an empty list. When IceTune has no room for any
+      of what was found, it fails with 507 `register-full`.
     - IceTune begins every answer within 25 seconds, however many connector instances it has to ask, so wait 30. That
       includes resolve and the first byte of a stream or file; how long the audio then takes isn't limited by this.
       What didn't make it in time is named in errors, or the request fails with 502 `source-failed` if nothing did.
@@ -218,6 +219,8 @@ paths:
           $ref: "#/components/responses/InternalError"
         "502":
           $ref: "#/components/responses/SourceFailed"
+        "507":
+          $ref: "#/components/responses/RegisterFull"
 
   /api/v1/browse:
     get:
@@ -267,6 +270,8 @@ paths:
           $ref: "#/components/responses/InternalError"
         "502":
           $ref: "#/components/responses/SourceFailed"
+        "507":
+          $ref: "#/components/responses/RegisterFull"
 
   /api/v1/items/{id}:
     parameters:
@@ -1244,6 +1249,14 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
+    RegisterFull:
+      description: >-
+        IceTune's register is full of entries that apps use, so it can't give ids to what the source found
+        (register-full). Asking again doesn't help; the administrator sees it on the panel.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
     NotImplemented:
       description: Declared in v1 but not built in this IceTune version (not-implemented); see the features in GET /version
       content:
@@ -1844,6 +1857,7 @@ components:
             - urn:icetune:problem:internal-error
             - urn:icetune:problem:not-implemented
             - urn:icetune:problem:source-failed
+            - urn:icetune:problem:register-full
         title:
           type: string
         status:

@@ -61,10 +61,20 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Admin M3U, PLS and XSPF playlists as the first real source
 - [x] Before audio is served to several people: read and write the databases outside the event loop, so that a slow disk
       or a lock doesn't stall the sound
-- [ ] Request limits for each client, with artwork and searches at once (an image request holds up to 10 MB, and 32 slow
-      searches fill a connector), and a limit on the register's size. Once it has one, an id that a list still holds
-      and the register no longer does makes that list `partial`
-- [ ] An instance id that is used again for another connector must not make old item ids point to that one
+- [x] Request limits for each client, with artwork and searches at once, and a limit on the register's size. An id that a
+      list still holds and the register no longer does makes that list `partial`. Limits over time come in F3
+- [x] An instance id that is used again for another connector must not make old item ids point to that one
+- [ ] An audio file that hangs on the extensions volume mustn't hold up IceTune's end until Docker kills it (review of
+      icetune#25; harmless for now, since it only reads)
+- [ ] Before 0.4 or the first large source (review of icetune#26): a share of the kept entries for each client, and a way on the
+      panel to let go of a removed connector's entries. Until then one client can fill the register for good
+- [ ] Before 0.4 or the first large source (review of icetune#26): the panel asks also when an instance gets another server's
+      address, because its old item ids would lead there; and two tokens together mustn't hold all places for pictures
+- [ ] Before 0.4 (second review of icetune#26): entries that apps have opened may still grow, and the register doesn't measure
+      them then, so a few thousand large ones fill it for everybody; the panel's text on a full register offers no remedy; the
+      terminal shows no progress while it copies the databases
+- [ ] When a connector's channel closes while it answers, the SDK prints "Task exception was never retrieved"
+      (`ConnectionResetError`). Harmless, but connector authors would look for a fault of their own (review of icetune#26)
 - [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media
       player; a failing source falls back to the next
 

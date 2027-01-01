@@ -166,7 +166,7 @@ def test_closing_waits_but_not_for_ever(tmp_path, monkeypatch, caplog):
 
     def write(register, then):
         with store.at_once(register.db):
-            register.db.execute("INSERT INTO art VALUES ('a', 'b', 'c')")
+            register.db.execute("INSERT INTO art VALUES ('a', 'b', 'c', 'd')")
             then(register)
 
     def endless(register):
@@ -190,7 +190,7 @@ def test_closing_waits_but_not_for_ever(tmp_path, monkeypatch, caplog):
     took, found, _ = asyncio.run(test(endless))  # it is broken off, and undone
     assert 0.3 <= took < 2 and not found
     took, found, _ = asyncio.run(test(lambda _: time.sleep(0.2)))  # control: what ends in time is kept
-    assert took < 0.3 and found == ("b", "c")
+    assert took < 0.3 and found == ("b", "c", "d")
 
     async def hopeless():
         register, gate = Register(tmp_path), threading.Event()
@@ -210,8 +210,8 @@ def test_icetune_ends_in_time_with_a_disk_that_does_not_answer(tmp_path, monkeyp
     files, gate = [], threading.Event()
 
     def kept(kind):
-        def make(folder):
-            files.append(kind(folder))
+        def make(*args):
+            files.append(kind(*args))
             return files[-1]
 
         return make

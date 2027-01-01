@@ -388,10 +388,10 @@ def test_what_fails_for_one_instance_is_that_instance_s_failure(lab, monkeypatch
         await it.shelf("two", "b")
         remember = it.register.remember
 
-        def full(instance, seen):
+        def full(instance, *more):
             if instance == "one":
                 raise sqlite3.OperationalError("database or disk is full")
-            return remember(instance, seen)
+            return remember(instance, *more)
 
         monkeypatch.setattr(it.register, "remember", full)
         for path in ("/api/v1/search?q=x", "/api/v1/browse"):
@@ -452,7 +452,7 @@ def test_instances_that_can_not_start_do_not_disappear(lab):
         two = await it.shelf("two", "b")
         known, = it.register.remember("lost", [("k", {
             "kind": "track", "title": "Old", "duration": None, "live": False, "playable": True, "browsable": False},
-            None)])
+            None)], "no-such-connector")
         it.config.add_instance("lost", "no-such-connector", "Lost", {})
         it.config.add_instance("odd", "fixture", None, {"path": "../x"})
         command.start_instances(it.config, it.sup)
@@ -645,8 +645,8 @@ def test_an_older_icetune_leaves_newer_files_alone(tmp_path, monkeypatch):
         kept(tmp_path).close()  # its own files are fine
         db = sqlite3.connect(tmp_path / name)
         version, = db.execute("PRAGMA user_version").fetchone()
-        assert version == 2
-        db.execute("PRAGMA user_version = 3")
+        assert version == 3
+        db.execute("PRAGMA user_version = 4")
         db.close()
         with pytest.raises(DataError, match="newer version"):
             kept(tmp_path)
@@ -686,7 +686,7 @@ def test_ids_survive_a_restart(tmp_path):
     known, = register.remember("one", [("key", {"title": "A"}, "a.png")])
     register.close()
     register = Register(tmp_path)
-    assert register.item(known.id) == known and register.art(known.item["art"]) == ("one", "a.png")
+    assert register.item(known.id) == known and register.art(known.item["art"]) == ("one", "a.png", "")
     assert register.remember("one", [("key", {"title": "B"}, None)])[0].id == known.id
     assert register.remember("two", [("key", {"title": "B"}, None)])[0].id != known.id
     assert re.fullmatch(r"[A-Za-z0-9_-]{32}", known.id)
@@ -813,6 +813,9 @@ def test_a_joined_item_over_the_api(lab):
     lab(test)
 
 
+OLD_ID = "id-of-"  # version 2 made them another way; they stay as they are
+
+
 def test_a_register_from_before_items_could_be_joined(tmp_path, monkeypatch):
     db = sqlite3.connect(tmp_path / "register.db", autocommit=True)
     db.executescript("""
@@ -822,7 +825,7 @@ def test_a_register_from_before_items_could_be_joined(tmp_path, monkeypatch):
         PRAGMA user_version = 1;""")
     for name in "ab":
         db.execute("INSERT INTO items VALUES (?, ?, 'key', ?, 0)", (
-            store.public_id("item", name, "key"), name, json.dumps(entry(name))))
+            OLD_ID + name, name, json.dumps(entry(name))))
     run = store.run
     with monkeypatch.context() as patched:  # cut short: nothing of it may stay
         patched.setattr(store, "run", lambda db, script: (run(db, script), 1 / 0))
@@ -832,7 +835,7 @@ def test_a_register_from_before_items_could_be_joined(tmp_path, monkeypatch):
     assert "cluster" not in db.execute("SELECT sql FROM sqlite_schema WHERE name = 'items'").fetchone()[0]
     db.close()
     register = Register(tmp_path)
-    a, b = (store.public_id("item", name, "key") for name in "ab")
+    a, b = (OLD_ID + name for name in "ab")
     assert register.item(a).item["title"] == "a" and register.item(b).id == b
     assert register.join(a, b).aliases == (b,)
     register.close()

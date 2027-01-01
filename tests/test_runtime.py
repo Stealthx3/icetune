@@ -503,3 +503,26 @@ def test_the_delay_between_starts_grows_to_a_limit():
     waits = [max(supervisor.delay(n) for _ in range(50)) for n in range(1, 30)]
     assert waits[0] <= 1 and 3 <= waits[2] <= 4 and 225 <= waits[-1] <= 300 == supervisor.MAX_DELAY
     assert supervisor.delay(10**6) <= 300
+
+
+def test_an_answered_question_has_left_its_place():
+    """The connector asks the next one as soon as it has the answer, however much else is still on its way to it."""
+    async def test():
+        sent = []
+
+        class Slow:
+            def write(self, data):
+                sent.append(data)
+
+            async def drain(self):
+                if sent:
+                    await asyncio.sleep(3600)
+
+        it = channel.Channel(None, Slow(), None, print, lambda text, most=0: text)
+        it._message({"ask": 1, "what": "nothing IceTune knows"})
+        await until(lambda: sent)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert not it.asks
+
+    asyncio.run(test())

@@ -16,10 +16,11 @@ from aiohttp.web_protocol import RequestHandler
 
 import icetune
 from icetune import api, player, sdk
+from icetune.api import limits
 from icetune.api.catalogue import Catalogue, compact, may
 from icetune.api.problems import Problem
-from icetune.api.store import Client, Config, Register
-from icetune.api.streams import Streams
+from icetune.api.store import Client, Config, Register, digest
+from icetune.api.streams import CHUNK, Streams, opened
 from icetune.runner.launcher import INSTANCE
 from icetune.runtime.files import FileError
 
@@ -31,6 +32,8 @@ STARTING = 30  # seconds in which a missing runner isn't a failure yet
 KEEP_ALIVE = 75  # seconds a connection may wait for its next request, or for its first
 MAX_BODY = 64 * 1024
 MAX_ART = 10 * 1024 * 1024
+ART_TIME = 60  # seconds to send one, so that nobody holds its place for ever
+STRANGERS = 32  # tokens that IceTune hasn't met since its start, looked up at once
 TOKEN = re.compile(r"Bearer +(itk_[A-Za-z0-9_-]{43})", re.IGNORECASE)
 ITEM = re.compile(r"[A-Za-z0-9._~-]{1,256}")
 ART = re.compile(r"[A-Za-z0-9_-]{16,128}")
@@ -99,6 +102,9 @@ class Api:
     def __init__(self, config: Config, register: Register, supervisor):
         self.config, self.register, self.supervisor = config, register, supervisor
         self.catalogue, self.streams = Catalogue(supervisor, register), Streams(config, supervisor)
+        self.lists, self.single = limits.Places(limits.LISTS), limits.Places(limits.SINGLE)
+        self.pictures = limits.Places(limits.PICTURES, limits.ALL_PICTURES)
+        self.met, self.strangers = set(), 0  # digests of valid tokens, and how many others are being looked up
         self.began = time.monotonic()
 
     def app(self) -> web.Application:
@@ -109,13 +115,13 @@ class Api:
         app.router.add_get("/version", self.guarded(self.version, None))
         app.router.add_get(f"{v1}/me", self.guarded(self.me, None))
         app.router.add_get(f"{v1}/connectors", self.guarded(self.connectors))
-        app.router.add_get(f"{v1}/search", self.guarded(self.search))
-        app.router.add_get(f"{v1}/browse", self.guarded(self.browse))
-        app.router.add_get(f"{v1}/items/{{id}}", self.guarded(self.item))
-        app.router.add_get(f"{v1}/items/{{id}}/metadata", self.guarded(self.metadata))
-        app.router.add_post(f"{v1}/items/{{id}}/resolve", self.guarded(self.resolve, "stream"))
+        app.router.add_get(f"{v1}/search", self.guarded(self.search, places=self.lists))
+        app.router.add_get(f"{v1}/browse", self.guarded(self.browse, places=self.lists))
+        app.router.add_get(f"{v1}/items/{{id}}", self.guarded(self.item, places=self.single))
+        app.router.add_get(f"{v1}/items/{{id}}/metadata", self.guarded(self.metadata, places=self.single))
+        app.router.add_post(f"{v1}/items/{{id}}/resolve", self.guarded(self.resolve, "stream", self.single))
         app.router.add_get(f"{v1}/streams/{{stream}}", self.streams.open)
-        app.router.add_get(f"{v1}/art/{{art}}", self.guarded(self.art))
+        app.router.add_get(f"{v1}/art/{{art}}", self.guarded(self.art, places=self.pictures))
         for method, path, scope in NOT_BUILT:
             add = app.router.add_get if method == "GET" else lambda p, h, m=method: app.router.add_route(m, p, h)
             add(v1 + path, self.guarded(self.not_built, scope))
@@ -125,13 +131,33 @@ class Api:
     async def client(self, request) -> Client | None:
         values = request.headers.getall("Authorization", [])
         match = TOKEN.fullmatch(values[0].strip()) if len(values) == 1 else None
-        client = await self.config.ask(self.config.client_of, match[1]) if match else None
-        return client if client and client.id not in self.config.out else None
+        if not match:
+            return None
+        known = digest(match[1])
+        stranger = known not in self.met
+        if stranger and self.strangers >= STRANGERS:
+            raise Problem("rate-limited", "too many unknown tokens", retry_after=1)
+        self.strangers += stranger
+        try:
+            client = await self.config.ask(self.config.client_of, match[1])
+        finally:
+            self.strangers -= stranger
+        if not client or client.id in self.config.out:
+            self.met.discard(known)
+            return None
+        self.met.add(known)
+        return client
 
-    def guarded(self, handler, scope: str | None = "catalogue"):
-        """`handler(request, client)` for clients with the scope, and with a limit on the whole. Operations without a
-        scope don't concern a user."""
+    def guarded(self, handler, scope: str | None = "catalogue", places: limits.Places | None = None):
+        """`handler(request, client)` for clients with the scope, in one of their `places`, and with a limit on the
+        whole. It answers, or returns a function that does and may take longer. Operations without a scope don't
+        concern a user."""
         async def guard(request):
+            async with contextlib.AsyncExitStack() as held:
+                answer = await begin(request, held)
+                return await answer() if callable(answer) else answer
+
+        async def begin(request, held):
             try:
                 async with asyncio.timeout(WHOLE):
                     client = await self.client(request)
@@ -141,6 +167,8 @@ class Api:
                         raise Problem("user-not-allowed")
                     if scope and scope not in client.scopes:
                         raise Problem("scope-missing", f"it needs {scope}")
+                    if places:
+                        await held.enter_async_context(places.of(client.id))
                     return await handler(request, client)
             except TimeoutError:
                 raise Problem("source-failed", f"no answer within {WHOLE} seconds") from None
@@ -159,7 +187,7 @@ class Api:
             checks[f"instance:{name}"] = shown_status(instance)
         fine = all(status in ("ok", "disabled") for status in checks.values())
         answer = {"status": runner if runner != "ok" else "ok" if fine else "degraded"}
-        with contextlib.suppress(TimeoutError, sqlite3.Error):
+        with contextlib.suppress(TimeoutError, sqlite3.Error, Problem):
             async with asyncio.timeout(HEALTH):
                 if await self.client(request):
                     answer["checks"] = checks
@@ -215,21 +243,36 @@ class Api:
             raise Problem("invalid-request", "size: must be 32 to 2048")
         found = await self.register.ask(self.register.art, fitting("art", request.match_info["art"], ART))
         instance = found and self.supervisor.instances.get(found[0])
-        if not instance:
+        if not instance or instance.connector != found[2]:
             raise Problem("not-found")
         try:
-            data = await asyncio.to_thread(instance.folder.read, found[1], MAX_ART)
+            file, stat = await opened(instance.folder, found[1])
         except (FileError, OSError):
             raise Problem("source-failed", "the image can't be read", source=instance.name) from None
-        if not (kind := image_type(data)):
-            raise Problem("source-failed", "not an image IceTune serves", source=instance.name)
-        tag = f'"{hashlib.sha256(data).hexdigest()[:32]}"'
-        headers = {"ETag": tag, "Cache-Control": "private, max-age=86400",
-                   "Content-Security-Policy": "default-src 'none'"}
-        asked = [t.strip().removeprefix("W/") for t in request.headers.get("If-None-Match", "").split(",")]
-        if tag in asked or asked == ["*"]:
-            return web.Response(status=304, headers=headers)
-        return web.Response(body=data, content_type=kind, headers=headers)
+        whole = False
+        try:
+            first = await asyncio.to_thread(file.read, CHUNK)
+            if stat.st_size > MAX_ART or not (kind := image_type(first)):
+                raise Problem("source-failed", "not an image IceTune serves", source=instance.name)
+            version = hashlib.sha256(f"{stat.st_ino} {stat.st_size} {stat.st_mtime_ns}".encode())
+            tag = f'"{version.hexdigest()[:32]}"'
+            headers = {"ETag": tag, "Cache-Control": "private, max-age=86400", "Content-Type": kind,
+                       "Content-Security-Policy": "default-src 'none'"}
+            asked = [t.strip().removeprefix("W/") for t in request.headers.get("If-None-Match", "").split(",")]
+            if tag in asked or asked == ["*"]:
+                del headers["Content-Type"]
+                return web.Response(status=304, headers=headers)
+            response = web.StreamResponse(headers=headers)
+            response.content_length = stat.st_size
+            if request.method == "HEAD":
+                return response
+            whole = True
+            return lambda: send_art(request, response, file, first)
+        except OSError:
+            raise Problem("source-failed", "the image can't be read", source=instance.name) from None
+        finally:
+            if not whole:
+                file.close()
 
     # Playback
 
@@ -252,6 +295,26 @@ class Api:
         shown = compact(stream.format)
         return web.json_response(self.streams.add(client.id, instance, source.key, stream)
                                  | {"source_format": shown, "format": shown})
+
+
+async def send_art(request, response, file, piece):
+    """In pieces, so that many pictures at once take little memory. One that isn't complete is cut off."""
+    transport, left = request.transport, response.content_length
+    with file:
+        try:
+            async with asyncio.timeout(ART_TIME):
+                await response.prepare(request)
+                while piece := piece[:left]:
+                    await response.write(piece)
+                    left -= len(piece)
+                    piece = await asyncio.to_thread(file.read, CHUNK) if left else b""
+                if left:
+                    raise OSError("the file became shorter")
+                await response.write_eof()
+        except OSError:  # also when the time is up, or the app left
+            if transport:
+                transport.abort()
+    return response
 
 
 def shown_status(instance) -> str:

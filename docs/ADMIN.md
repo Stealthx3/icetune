@@ -118,6 +118,28 @@ Until step 3 is done, signing in is refused, because the browser says `https` an
   that nobody can find it out by trying. The log counts such tries.
 - **Secret settings** lie in `config.db` on the data
   volume, readable by IceTune's user; the vault comes later. **Backups of `data` contain them,** so keep those safe.
+- **After an update, the first start can take minutes** if IceTune's tables have changed. The log says every 5 seconds how far
+  it is, and Docker shows "starting" for up to 10 minutes. Let it finish: if it is ended half-way, nothing is lost, but it begins
+  again.
+- **It needs room:** the data folder must have three times the databases' size free. If that is missing, IceTune says how much
+  it needs and how much there is, and changes nothing. If a change fails, it waits longer before each new try, up to an hour; a
+  restart tries at once.
+- **Measured** for tables version 3, with a register of 1,000,000 entries:
+
+  | | |
+  | --- | --- |
+  | Time | 1 minute, or 3 minutes on a disk with 40 MB/s |
+  | After being killed in the middle | once more, without the copying: 1.5 minutes on that disk |
+  | Most room needed while it changes | 1.5 GB |
+  | The register before and after | 652 MB and 809 MB, and the copy of 652 MB |
+  | Memory | 45 MB of IceTune's own |
+
+- **Before an update changes a database,** IceTune keeps a copy of each one beside it, such as `config.db.version-2`, before it
+  changes the first. To go back to the older IceTune, stop it, put the copies in the place of the files, and delete the ones
+  ending in `-wal` and `-shm`. What you added since is then gone, and **what you removed since is back:** apps that you
+  removed and browsers that you signed out work again. Remove them again right away.
+- **Delete these copies yourself** once you are sure that you won't go back, such as after two weeks without trouble. IceTune
+  never does. They hold the secrets of their time, and together they can be as large as the databases were.
 - **The log** on the panel lists sign-ins and every change, from the terminal too, without secrets. It keeps the last
   1,000 lines and shows the newest 100. Wrong codes are one line with their number, so nobody can push the others out.
   Those refused by the limit aren't counted.
