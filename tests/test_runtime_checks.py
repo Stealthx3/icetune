@@ -217,8 +217,8 @@ def test_settings():
     ("https://a.example.org/list.m3u", None, (), ()),
     ("https://a.example.org:8443/top-100-jazz/2026/", None, (), ()),
     ("https://[2001:db8::1]:81/a", None, (), ()),
-    ("https://me:p%40ss@a.example.org/", "https://…@a.example.org/", ("p@ss", "p%40ss", "me:p@ss", "me:p%40ss"),
-     ()),  # pii-scan: allow
+    ("https://me:p%40ss@a.example.org/", "https://…@a.example.org/",  # pii-scan: allow
+     ("p@ss", "p%40ss", "me:p@ss", "me:p%40ss"), ()),
     ("https://t0ken@a.example.org/", "https://…@a.example.org/", ("t0ken",), ()),  # pii-scan: allow
     ("https://me:@a.example.org/", "https://…@a.example.org/", ("me",), ()),
     ("https://a.example.org/?api_key=x+y&a=1&b=&c", "https://a.example.org/?api_key=…&a=…&b=&…", (), ("x y", "x+y")),

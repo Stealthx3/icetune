@@ -153,3 +153,8 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   query and random-looking parts of the path are hidden. Only certain secrets among them make IceTune refuse an address that a
   connector returns — _why:_ nobody can tell a key from a word for sure; hiding too much is harmless, refusing too much
   would stop songs
+- **2027-01-01** · decision · coordinating session (owner may veto) · A hidden address that is entered again asks for the
+  secrets even if it is the same, and a shortened one with “…” is refused — _why:_ the answer would otherwise tell whether a
+  guess was right, and a copied “Set now” would replace the real password
+- **2027-01-01** · decision · coordinating session (owner may veto) · A value in an address's query makes IceTune refuse a
+  returned address only if its name and its look say that it is a secret — _why:_ `sort_key=artist` would stop songs

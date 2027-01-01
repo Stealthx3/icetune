@@ -53,6 +53,11 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [x] Before any connector gets network access: the admin panel asks for a stored secret again when the address it goes
       to changes. Otherwise a stolen session could have it sent elsewhere (review of icetune#15)
 - [x] A password or key inside a `url` setting is a secret
+- [ ] Before the playlists connector (review of icetune#21): a playlist whose entries on another host carry its own token
+      would have all of them refused, because IceTune takes that for a leak. Decide when the source's own text may
+      carry it
+- [ ] Before the first connector with a wildcard host: the manifest says which setting goes into the host name. Until then
+      any changed text, choice or number asks for the stored secrets
 - [ ] Admin M3U, PLS and XSPF playlists as the first real source
 - [ ] Before audio is served to several people: read and write the databases outside the event loop, so that a slow disk
       or a lock doesn't stall the sound

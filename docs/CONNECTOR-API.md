@@ -56,7 +56,7 @@ Every answer is untrusted:
 - **Secrets:** IceTune removes the values of the instance's `secret` settings from log lines and error messages,
   percent-encoded ones too, and refuses a URL that holds one on an open host (only secrets of 6 characters or more). That
   catches carelessness, not intent. A password or key inside a `url` setting counts as one: the user name and password,
-  and values in the query whose name says so. Other values in the query and random-looking parts of the path only stay out
+  and values in the query whose name says so and that look like a key. Other values in the query and random-looking parts of the path only stay out
   of log lines and messages. The connector itself gets the whole address. It has to send a user name and password as an
   `Authorization` header, because IceTune refuses returned URLs that hold them.
 - **What clients see:** a `Url` may hold a key or headers, so the client API never hands one out; IceTune serves the
