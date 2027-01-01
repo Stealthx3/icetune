@@ -531,7 +531,7 @@ def test_an_address_with_a_password_is_a_secret(panel, caplog):
         shelf.acts = {"search": sdk.ConnectorError(f"no {address} with {basic}"), "metadata": ValueError(address)}
         _, _, said = await it.it.ask("/api/v1/search?q=x")
         item = it.it.register.remember("one", [("a", {
-            "kind": "track", "title": "a", "duration": None, "live": False, "playable": True}, None)])[0].id
+            "kind": "track", "title": "a", "duration": None, "live": False, "playable": True}, None)], "feed")[0].id
         _, _, also = await it.it.ask(f"/api/v1/items/{item}/metadata")
         for text in (str(said), str(also), caplog.text, str(await shown())):
             assert not any(part in text for part in ("hunter2x", "t0ken-value", basic))
