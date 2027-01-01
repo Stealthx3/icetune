@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The panel in Chrome, as an administrator uses it. Speaks WebDriver itself, so nothing has to be installed: GitHub's
-x86_64 runners bring Chrome and its driver. Never on a workstation."""
+"""The panel and the test player in Chrome, as people use them. Speaks WebDriver itself, so nothing has to be installed:
+GitHub's x86_64 runners bring Chrome and its driver. Never on a workstation."""
 import base64
 import contextlib
 import json
@@ -83,8 +83,8 @@ class Browser:
         return fits
 
 
-def test(address, code, check, status_with):
-    """`status_with(token)` asks the client API."""
+def test(name, use, check):
+    """Runs `use(page)` in a browser of its own."""
     driver = subprocess.Popen([os.path.join(os.environ["CHROMEWEBDRIVER"], "chromedriver"), "--port=19515"],
                               stdout=subprocess.DEVNULL)
     page = Browser(os.environ["SCREENSHOTS"])
@@ -95,11 +95,11 @@ def test(address, code, check, status_with):
                 break
             time.sleep(0.1)
         page.open()
-        use(page, address, code, check, status_with)
+        use(page)
     except (LookupError, OSError) as err:
         with contextlib.suppress(LookupError, OSError):
-            page.look("failed")
-        check("the panel works in a browser", False, err)
+            page.look(f"{name}-failed")
+        check(f"the {name} works in a browser", False, err)
     finally:
         with contextlib.suppress(LookupError, OSError):
             page.ask("DELETE", "")
@@ -107,12 +107,13 @@ def test(address, code, check, status_with):
         driver.wait(10)
 
 
-def use(page, address, code, check, status_with):
+def panel(page, address, code, check, status_with):
+    """`status_with(token)` asks the client API."""
     page.ask("POST", "/url", {"url": address})
     page.write("code", "WRONG-CODE")
     page.press("Sign in")
     check("browser: a wrong code is refused", "wrong" in page.text("message"))
-    page.look("1-sign-in")
+    page.look("panel-1-sign-in")
     page.write("code", code.lower())
     page.press("Sign in")
     page.find("//li[contains(., 'Test files')]//*[contains(@class, 'ok')]")
@@ -127,7 +128,7 @@ def use(page, address, code, check, status_with):
     token = page.text("token-value")
     check("browser: a new app's token works", status_with(token) == 200)
     check("browser: its name is shown as text", name in page.text("clients"))
-    page.look("2-token")
+    page.look("panel-2-token")
     page.press("Done")
     page.ask("POST", "/refresh")
     page.find(f"//li[contains(., '{name}')]")
@@ -146,23 +147,80 @@ def use(page, address, code, check, status_with):
     page.yes()
     page.find("//*[@id='instances' and contains(., 'No connector yet')]")
     page.click("//summary[.='Add a connector']")
-    page.look("3-adding")
+    page.look("panel-3-adding")
     page.write("adding-name", "Test files")
     page.press("Add connector")
     page.find("//li[contains(., 'Test files')]//*[contains(@class, 'ok')]", 30)
     check("browser: a connector can be removed and added", True)
     page.press("Code for another device")
     check("browser: it makes a code for another device", page.text("new-code").count("-") == 3)
-    check("browser: the page fits a computer and a phone", page.look("4-panel") and page.look("5-phone", 360)
-          and page.look("6-dark", dark=True))
+    check("browser: the page fits a computer and a phone", page.look("panel-4-panel")
+          and page.look("panel-5-phone", 360) and page.look("panel-6-dark", dark=True))
     page.press("Sign out")
     page.find("//input[@id='code']")
     page.ask("POST", "/refresh")
     page.find("//input[@id='code']")
     check("browser: signing out does", page.run("return document.getElementById('clients').innerText") == ""
           and page.run("return localStorage.length") == 0)
-    # The refused code and the answers before signing in are expected. Anything else, such as something that the page's
-    # content policy blocks, isn't.
+    silent(page, check)
+
+
+def silent(page, check):
+    """Refused codes and tokens are expected. Anything else, such as something that the page's content policy blocks,
+    isn't."""
     said = [line["message"] for line in page.ask("POST", "/se/log", {"type": "browser"})]
     other = [line for line in said if not any(f"status of {n}" in line for n in (401, 403))]
     check("browser: no error on the page", not other, other)
+
+
+def player(page, address, token, check):
+    def hears(seconds=15):
+        """Whether the sound really moves on, rather than only having been asked for."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if page.run("const a = document.getElementById('audio'); return !a.paused && a.currentTime > 0.3"):
+                return True
+            time.sleep(0.1)
+        return False
+
+    page.ask("POST", "/url", {"url": f"{address}/player"})
+    page.write("token", "itk_wrong")
+    page.press("Connect")
+    check("player: a wrong token is refused", "token-invalid" in page.text("token-problem"))
+    page.write("token", token)
+    page.press("Connect")
+    page.find("//li[contains(., 'Stations')]")
+    check("player: connects with its token and lists the fixture's folders", all(
+        name in page.text("items") for name in ("Albums", "Artists", "Stations")), page.text("items"))
+    page.look("player-1-connected")
+    page.press("Open Albums")
+    page.click("(//*[@id='items']//button[starts-with(@aria-label, 'Open ')])[1]")
+    page.find("//button[starts-with(@aria-label, 'Play ')]")
+    check("player: lists an album's tracks with their format", "pcm in wav" in page.text("items"), page.text("items"))
+    page.click("(//button[starts-with(@aria-label, 'Play ')])[1]")
+    check("player: plays a track", hears(), page.text("now"))
+    check("player: names the source's format", "source: pcm in wav" in page.text("now"), page.text("now"))
+    page.click("//summary[contains(., 'Last answer')]")
+    answer = page.text("answer")
+    check("player: shows the answer without the stream's address", '"source_format"' in answer
+          and "/api/v1/streams/…" in answer, answer)
+    check("player: the page fits a computer and a phone", page.look("player-2-playing")
+          and page.look("player-3-phone", 360) and page.look("player-4-dark", dark=True))
+    page.press("All connectors")
+    page.press("Open Stations")
+    page.press("Play Loop FM")
+    page.find("//*[@id='now' and contains(., 'Loop FM') and contains(., 'live')]")
+    check("player: plays the station", hears(), page.text("now"))
+    page.write("q", "loop")
+    page.press("Search")
+    page.find("//nav[contains(., 'Search: loop')]")
+    page.find("//li[contains(., 'Loop FM')]")
+    check("player: searches", True)
+    check("player: keeps its token nowhere", page.run(
+        "return localStorage.length + sessionStorage.length + document.cookie.length") == 0
+          and token not in page.run("return document.documentElement.outerHTML"))
+    page.press("Disconnect")
+    page.find("//input[@id='token']")
+    check("player: disconnecting stops the sound", page.run(
+        "const a = document.getElementById('audio'); return a.paused && !a.getAttribute('src')"))
+    silent(page, check)

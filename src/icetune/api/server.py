@@ -13,7 +13,7 @@ from aiohttp import web
 from aiohttp.web_protocol import RequestHandler
 
 import icetune
-from icetune import api, sdk
+from icetune import api, player, sdk
 from icetune.api.catalogue import Catalogue, compact, may
 from icetune.api.problems import Problem
 from icetune.api.store import Client, Config, Register
@@ -116,6 +116,7 @@ class Api:
         for method, path, scope in NOT_BUILT:
             add = app.router.add_get if method == "GET" else lambda p, h, m=method: app.router.add_route(m, p, h)
             add(v1 + path, self.guarded(self.not_built, scope))
+        player.add(app)
         return app
 
     def client(self, request) -> Client | None:

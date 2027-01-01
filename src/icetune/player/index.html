@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IceTune test player</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/player/player.css">
+<script src="/player/player.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>IceTune test player</h1>
+  <span id="connected" class="quiet"></span>
+  <button id="disconnect" type="button" hidden>Disconnect</button>
+</header>
+<main>
+  <noscript><p>The test player needs JavaScript. It loads nothing from other hosts.</p></noscript>
+
+  <section id="connecting" aria-labelledby="connecting-title">
+    <h2 id="connecting-title">Connect</h2>
+    <p>Enter an app's token. Make one on the admin panel under Apps. This page forgets it when you close or reload it.</p>
+    <form id="token-form">
+      <label for="token">Token</label>
+      <input id="token" type="password" required autocomplete="off" spellcheck="false" aria-describedby="token-problem">
+      <p id="token-problem" class="problem" role="alert" hidden></p>
+      <button>Connect</button>
+    </form>
+  </section>
+
+  <div id="player" hidden>
+    <form id="search-form" role="search">
+      <label for="q">Search</label>
+      <div class="row"><input id="q" type="search" maxlength="200" autocomplete="off"><button>Search</button></div>
+    </form>
+    <nav id="path" aria-label="Where you are"></nav>
+    <p id="problem" class="problem" role="alert" hidden></p>
+    <p id="partial" hidden></p>
+    <ul id="items" class="list"></ul>
+    <p id="empty" class="quiet" hidden>Nothing here.</p>
+    <button id="more" type="button" hidden>More</button>
+    <details>
+      <summary>Last answer from the API</summary>
+      <p id="request"></p>
+      <pre id="answer" tabindex="0" aria-label="The answer"></pre>
+    </details>
+  </div>
+</main>
+<footer id="playing" hidden>
+  <img id="art" alt="" hidden>
+  <div class="grow">
+    <p id="now" role="status"></p>
+    <audio id="audio" controls></audio>
+  </div>
+</footer>
+</body>
+</html>

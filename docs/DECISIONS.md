@@ -136,3 +136,6 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
 - **2027-01-01** · decision · coordinating session (owner may veto) · A panel session needs its cookie and a second key
   that the page keeps in localStorage — _why:_ cookies ignore ports, so over plain HTTP every other service on the same
   server gets them (review of icetune#15)
+- **2027-01-01** · decision · session (owner may veto) · The test player is a page on the client API's own port, `/player`,
+  and keeps its token only in memory — _why:_ from the same origin it needs no cross-origin rules in the API, and it uses
+  nothing that another app couldn't
