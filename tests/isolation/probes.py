@@ -203,7 +203,8 @@ HARMLESS = {
     "mq_open": (0, 0, 0, 0), "add_key": (0, 0, 0, 0, 0), "request_key": (0, 0, 0, 0), "keyctl": (-1, 0, 0, 0, 0),
     "bpf": (-1, 0, 0), "perf_event_open": (0, 0, 0, 0, -1), "userfaultfd": (5,), "unshare": (0,), "setns": (-1, 0),
     "mount": (0, 0, 0, 0, 0), "umount2": (0, -1), "clone3": (0, 0),
-    "vmsplice": (-1, 0, 0, 0), "fcntl": (-1, 1031, 0), "socket": (1, 5, 0), "socketpair": (1, 2, 0, 0), "mmap": (0, 4096, 3, 0x21, -1, 0),
+    "vmsplice": (-1, 0, 0, 0), "fcntl": (-1, 1031, 0),
+    "socket": (1, 5, 0), "socketpair": (1, 2, 0, 0), "mmap": (0, 4096, 3, 0x21, -1, 0),
 }
 
 
