@@ -10,6 +10,9 @@ from icetune.runtime import urls
 
 CODECS = {"flac", "opus", "vorbis", "mp3", "aac", "alac", "pcm", "other"}
 CONTAINER = re.compile(r"[a-z0-9]{1,20}")  # it ends up in a header of the client API
+ISRC = re.compile(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")
+MBID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+MBID_OF = {"recording", "track", "release", "release_group", "artist"}
 HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
 # These belong to the connection or to IceTune, not to the connector.
 OWN_HEADERS = {"host", "connection", "content-length", "transfer-encoding", "te", "trailer", "upgrade", "range",
@@ -30,23 +33,23 @@ class Checker:
         self.manifest, self.settings, self.secrets, self.log = manifest, settings, secrets, log
 
     def item(self, data) -> sdk.Item:
-        item, problem = self._item(data)
-        if problem:
-            self.log(f"left out an item's artwork: {problem}")
+        item, problems = self._item(data)
+        if problems:
+            self.log(f"left out a part of an item: {problems[0]}")
         return item
 
-    def _item(self, data) -> tuple[sdk.Item, ResultError | None]:
-        """The item, and what was wrong with its artwork, which is then left out."""
+    def _item(self, data) -> tuple[sdk.Item, list[ResultError]]:
+        """The item, and what was wrong with its artwork and tags, which are then left out."""
         data = mapping(data, "item")
         kind = text(data, "kind", 20)
         if kind not in self.manifest.content:
             raise ResultError("item: its kind is not in the manifest's content")
-        art = problem = None
+        art, problems = None, []
         if data.get("art") is not None:
             try:
                 art = self.location(data["art"])
             except ResultError as err:
-                problem = err
+                problems.append(err)
         item = sdk.Item(
             key=key(data.get("key")),
             kind=kind,
@@ -59,28 +62,29 @@ class Checker:
             downloadable=flag(data, "downloadable") and "download" in self.manifest.capabilities,
             format=self.format(data["format"]) if data.get("format") is not None else None,
             art=art,
+            **tags(data, problems),
         )
-        return item, problem
+        return item, problems
 
     def page(self, data, limit: int) -> Page:
         data = mapping(data, "page")
         items = data.get("items")
         if not isinstance(items, list) or len(items) > limit:
             raise ResultError(f"page: items must be a list of at most {limit}")
-        good, bad, artless = [], [], []
+        good, bad, incomplete = [], [], []
         for data_of_one in items:  # a source's list often has a few odd ones, which shouldn't cost the others
             try:
-                item, problem = self._item(data_of_one)
+                item, problems = self._item(data_of_one)
             except ResultError as err:
                 bad.append(err)
                 continue
             good.append(item)
-            if problem:
-                artless.append(problem)
+            if problems:
+                incomplete.append(problems[0])
         if bad:
             self.log(f"left out {len(bad)} of {len(items)} items; the first: {bad[0]}")
-        if artless:
-            self.log(f"left out the artwork of {len(artless)} items; the first: {artless[0]}")
+        if incomplete:
+            self.log(f"left out parts of {len(incomplete)} items; the first: {incomplete[0]}")
         return Page(good, key(data["next"], "next") if data.get("next") else None, bool(bad) and not good)
 
     def stream(self, data) -> sdk.Stream:
@@ -135,20 +139,58 @@ class Checker:
     @staticmethod
     def metadata(data) -> sdk.Metadata:
         data = mapping(data, "metadata")
-        mbid = mapping(data.get("mbid") or {}, "mbid")
-        if len(mbid) > 10:
-            raise ResultError("mbid has too many entries")
-        return sdk.Metadata(
-            title=text(data, "title", 500, None), artists=texts(data, "artists"), album=text(data, "album", 500, None),
-            album_artist=text(data, "album_artist", 500, None), track_number=whole(data, "track_number", 0, 10**5),
-            disc_number=whole(data, "disc_number", 0, 10**4), year=whole(data, "year", 0, 9999),
-            genres=texts(data, "genres"), isrc=text(data, "isrc", 20, None),
-            mbid={clean(k)[:40]: text({"mbid": v}, "mbid", 40) for k, v in mbid.items()},
-            license=text(data, "license", 300, None),
-        )
+        return sdk.Metadata(title=text(data, "title", 500, None), genres=texts(data, "genres"),
+                            license=text(data, "license", 300, None), **tags(data))
 
 
 REQUIRED = object()
+
+
+def tags(data, problems: list | None = None) -> dict:
+    """The tags that a list entry and the metadata share. With `problems`, one that doesn't fit is left out and noted
+    there: a strange year shouldn't cost a whole entry."""
+    found = {}
+    for name, read in {
+        "artists": lambda: artists(data, "artists"), "album": lambda: text(data, "album", 500, None),
+        "album_artists": lambda: artists(data, "album_artists"),
+        "track_number": lambda: whole(data, "track_number", 0, 10**5) or None,  # sources send 0 for "not known"
+        "disc_number": lambda: whole(data, "disc_number", 0, 10**4) or None,
+        "year": lambda: whole(data, "year", 0, 9999) or None,
+        "isrcs": lambda: isrcs(data), "mbid": lambda: mbids(data),
+    }.items():
+        try:
+            found[name] = read()
+        except ResultError as err:
+            if problems is None:
+                raise
+            problems.append(err)
+    return found
+
+
+def artists(data, name) -> list[sdk.Artist]:
+    values = data.get(name) or []
+    if not isinstance(values, list) or len(values) > 100:
+        raise ResultError(f"{name} must be a list of at most 100 artists")
+    found = [(text(mapping(v, name), "name", 500, None), identifier(v.get("mbid"), MBID, str.lower)) for v in values]
+    return [sdk.Artist(name, mbid) for name, mbid in found if name]
+
+
+def identifier(value, form, tidy) -> str | None:
+    """A badly written one is the same as none: nothing could be matched by it."""
+    value = tidy(value.strip()) if isinstance(value, str) else ""
+    return value if form.fullmatch(value) else None
+
+
+def isrcs(data) -> list[str]:
+    found = (identifier(v, ISRC, lambda v: v.upper().replace("-", "")) for v in texts(data, "isrcs"))
+    return list(dict.fromkeys(filter(None, found)))
+
+
+def mbids(data) -> dict[str, str]:
+    values = mapping(data.get("mbid") or {}, "mbid")
+    if not all(isinstance(v, str) for v in values.values()):
+        raise ResultError("mbid must hold texts")
+    return {k: good for k in sorted(MBID_OF & values.keys()) if (good := identifier(values[k], MBID, str.lower))}
 
 
 def mapping(data, name) -> dict:

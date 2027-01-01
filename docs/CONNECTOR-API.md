@@ -30,6 +30,9 @@ may run at once.
 
 - **Keys** are the source's own names for its items. They must stay the same for good, because IceTune's public ids come
   from them.
+- **Tags:** `Item` and `Metadata` share `artists`, `album`, `album_artists`, `track_number`, `disc_number`, `year`, `isrcs`
+  and `mbid`. Fill them in on list entries as far as the source's own list has them, without extra requests. Leave out what
+  the source doesn't say; [`ITEMS.md`](ITEMS.md) has each field's meaning.
 - **Where the audio is:** a `File` in the connector's own folder, a `Url`, or `Held()` for a live stream the connector
   keeps open itself. IceTune opens files and fetches URLs; the audio doesn't pass through the connector.
 - **Errors:** `NotFound`, `Gone` (only when the source says so: clients may delete the item), `NoSource`, `RateLimited`
@@ -43,7 +46,8 @@ may run at once.
 Every answer is untrusted:
 
 - **Shape:** types, lengths and ranges; kinds the manifest's `content` doesn't name are refused. Control characters in
-  titles become spaces. One bad item in a page is left out, and so is artwork that isn't allowed; the log says so.
+  titles become spaces. One bad item in a page is left out. Of an otherwise good item, only artwork that isn't allowed and
+  tags that don't fit are left out. The log says so. ISRCs and MusicBrainz ids that aren't well-formed are dropped.
 - **Files:** relative paths inside the connector's folder. Links are never followed.
 - **URLs:** `http` or `https`, without a user name, on a public host within the manifest's `hosts` or `open_hosts`. Private
   and special addresses are refused in every notation, and so are names that mean the home network. Headers stay only on

@@ -139,3 +139,10 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
 - **2027-01-01** · decision · session (owner may veto) · The test player is a page on the client API's own port, `/player`,
   and keeps its token only in memory — _why:_ from the same origin it needs no cross-origin rules in the API, and it uses
   nothing that another app couldn't
+- **2027-01-01** · decision · session (owner may veto) · An item id always leads to the item that its own source's entry is
+  in. After a split it no longer stays with the largest part — _why:_ entries an app made before a merge are right again,
+  and old ids need no table that could be lost
+- **2027-01-01** · decision · session (owner may veto) · A tag that isn't known is missing, never null, 0 or empty; artists
+  are a list of objects — _why:_ apps must not clear tags they have, and a plain text can't get an id later
+- **2027-01-01** · decision · session (owner may veto) · The connector API stays at 0.1 although `Metadata` changed —
+  _why:_ nobody has written a connector for it yet, and IceTune itself isn't released

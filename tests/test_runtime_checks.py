@@ -146,6 +146,29 @@ def test_refused_artwork_is_left_out(art):
     assert checker().item({**GOOD, "art": {"type": "file", "path": "a.png"}}).art  # control
 
 
+@pytest.mark.parametrize("name, bad", [
+    ("artists", "A"), ("artists", ["A"]), ("artists", [{"name": 1}]), ("artists", [{"name": "A"}] * 101),
+    ("album", 5), ("track_number", -1), ("track_number", "3"), ("track_number", 1.5), ("year", 20260), ("isrcs", "Z"),
+    ("isrcs", [1]), ("mbid", [1]), ("mbid", {"recording": 5}),
+])
+def test_a_tag_that_does_not_fit_costs_only_itself(name, bad):
+    said = []
+    check = results.Checker(OPEN, FEED, [], said.append)
+    item = check.item({**GOOD, "album": "Al", "disc_number": 2} | {name: bad})
+    assert not getattr(item, name) and item.title == "T" and item.disc_number == 2 and len(said) == 1
+    with pytest.raises(results.ResultError):
+        check.metadata({name: bad})
+
+
+def test_identifiers_are_tidied_or_dropped():
+    uuid = "00000000-0000-4000-8000-00000000000a"
+    item = checker().item({**GOOD, "isrcs": ["zz-z99-26-01001", "ZZZ992601001", "ZZZ99", ""], "mbid": {
+        "recording": uuid.upper(), "release": "x", "unheard_of": uuid}, "artists": [
+            {"name": "A\nB", "mbid": 5}, {"name": " "}, {"name": "C", "mbid": uuid}]})
+    assert item.isrcs == ["ZZZ992601001"] and item.mbid == {"recording": uuid}
+    assert [(a.name, a.mbid) for a in item.artists] == [("A B", None), ("C", uuid)]
+
+
 def test_a_held_stream_needs_the_capability():
     answer = {"source": {"type": "held"}, "format": {"codec": "mp3"}}
     with pytest.raises(results.ResultError, match="live"):

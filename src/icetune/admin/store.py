@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Codes, signed-in browsers and the panel's log, in config.db. Codes and sessions are kept as hashes only."""
-import contextlib
 import re
 import secrets
 import time
 from dataclasses import dataclass
 
-from icetune.api.store import Config, digest
+from icetune.api.store import Config, at_once, digest
 
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # no I, L, O or U, which are misread
 CODE_LENGTH = 16  # 80 random bits
@@ -53,17 +52,8 @@ class Admins:
         self.db = config.db
         self.db.executescript(TABLES)
 
-    @contextlib.contextmanager
     def at_once(self):
-        """All of it or nothing, and nothing by another process, such as the terminal's, in between."""
-        self.db.execute("BEGIN IMMEDIATE")
-        try:
-            yield
-            self.db.execute("COMMIT")  # may fail, too, such as on a full disk; the client API shares this connection
-        except BaseException:
-            if self.db.in_transaction:  # SQLite ends some failed ones itself
-                self.db.execute("ROLLBACK")
-            raise
+        return at_once(self.db)
 
     # Codes. There is one at most, and a new one replaces it.
 

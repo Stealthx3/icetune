@@ -2,6 +2,7 @@
 """The client API over HTTP, every answer checked against the contract. Connectors run behind the stand-in for the
 launcher, as in test_runtime.py."""
 import asyncio
+import dataclasses
 import json
 import os
 import re
@@ -18,7 +19,7 @@ from test_runtime import FakeLauncher, until
 from icetune import __main__ as command
 from icetune import api, sdk
 from icetune import manifest as manifests
-from icetune.api import catalogue, problems, server, streams
+from icetune.api import catalogue, problems, server, store, streams
 from icetune.api.store import Config, DataError, Register
 from icetune.connectors.fixture import library
 from icetune.runner import wire
@@ -33,6 +34,7 @@ SHELF = manifests.check({
 })
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(100)
 SHELVES = {}
+UUID = "00000000-0000-4000-8000-000000000000"
 
 
 class Shelf(sdk.Connector):
@@ -57,7 +59,7 @@ class Shelf(sdk.Connector):
 
     async def metadata(self, key):
         await self.act("metadata")
-        return self.it.metadata or sdk.Metadata(title=self.it.items[key].title, artists=["A"], year=2026)
+        return self.it.metadata or sdk.Metadata(title=self.it.items[key].title, artists=[sdk.Artist("A")], year=2026)
 
     async def search(self, query, kinds, limit, cursor):
         await self.act("search")
@@ -306,6 +308,10 @@ def test_the_fixture_library(lab):
         albums = (await it.good(f"/api/v1/browse?parent={top[0]['id']}"))["items"]
         tracks = (await it.good(f"/api/v1/browse?parent={albums[0]['id']}"))["items"]
         assert [t["title"] for t in tracks] == ["Concert Pitch", "Three Steps Up", "Three Steps Down"]
+        assert tracks[1].items() >= {
+            "artists": [{"name": "The Placeholders"}], "album": "Test Tones", "track_number": 2, "year": 2024,
+            "album_artists": [{"name": "The Placeholders"}], "isrcs": ["ZZZ992401002"]}.items()
+        assert albums[0]["year"] == 2024 and "album" not in albums[0] and "artists" not in top[0]
         found = await it.good("/api/v1/search?q=ÜBUNG&kind=track")
         assert {i["kind"] for i in found["items"]} == {"track"} and found["next"] is None and not found["partial"]
         assert await it.good(f"/api/v1/items/{tracks[0]['id']}") == tracks[0]
@@ -623,9 +629,10 @@ def test_metadata_with_everything(lab):
         shelf = await it.shelf("one")
         shelf.items = {"a": sdk.Item("a", "track", "a", art=sdk.File("a.png"))}
         shelf.metadata = sdk.Metadata(
-            "T", ["A", "B"], "Al", "AA", 1, 2, 2026, ["G"], "ZZZ992601001",
-            {"recording": "00000000-0000-4000-8000-000000000000"}, "CC0-1.0")
+            "T", [sdk.Artist("A", UUID), sdk.Artist("B")], "Al", [sdk.Artist("AA")], 1, 2, 2026, ["ZZZ992601001"],
+            {"recording": UUID}, ["G"], "CC0-1.0")
         about = await it.good(f"/api/v1/items/{await it.first()}/metadata")
+        assert about["artists"] == [{"name": "A", "mbid": UUID}, {"name": "B"}]
         assert about["mbid"] and about["disc_number"] == 2 and about["art"][0]["url"].startswith("/api/v1/art/")
 
     lab(test)
@@ -638,8 +645,8 @@ def test_an_older_icetune_leaves_newer_files_alone(tmp_path, monkeypatch):
         kept(tmp_path).close()  # its own files are fine
         db = sqlite3.connect(tmp_path / name)
         version, = db.execute("PRAGMA user_version").fetchone()
-        assert version == 1
-        db.execute("PRAGMA user_version = 2")
+        assert version == 2
+        db.execute("PRAGMA user_version = 3")
         db.close()
         with pytest.raises(DataError, match="newer version"):
             kept(tmp_path)
@@ -683,6 +690,151 @@ def test_ids_survive_a_restart(tmp_path):
     assert register.remember("one", [("key", {"title": "B"}, None)])[0].id == known.id
     assert register.remember("two", [("key", {"title": "B"}, None)])[0].id != known.id
     assert re.fullmatch(r"[A-Za-z0-9_-]{32}", known.id)
+    register.close()
+
+
+TAGS = {"artists", "album", "album_artists", "track_number", "disc_number", "year", "isrcs", "mbid"}
+
+
+def test_tags_have_the_same_names_everywhere():
+    described = contract.SPEC["components"]["schemas"]
+    for name in ("Item", "Metadata"):
+        assert TAGS <= described[name]["properties"].keys()
+        assert TAGS <= {f.name for f in dataclasses.fields(getattr(sdk, name))}
+    assert all(described["Item"]["properties"][t] == described["Metadata"]["properties"][t] for t in TAGS)
+
+
+def test_what_a_source_does_not_know_is_missing(lab):
+    async def test(it):
+        shelf = await it.shelf("one")
+        shelf.items = {"bare": sdk.Item("bare", "track", "Bare", track_number=0, year=0), "full": sdk.Item(
+            "full", "track", "Full", artists=[sdk.Artist("A", UUID.upper()), sdk.Artist("B")], album="Al",
+            album_artists=[sdk.Artist("Various")], track_number=3, disc_number=2, year=2026,
+            isrcs=["zz-z99-26-01001", "nonsense"], mbid={"recording": UUID, "release": "5"})}
+        bare, full = (await it.good("/api/v1/search?q=x"))["items"]
+        assert not TAGS & bare.keys() and bare["duration"] is None
+        assert {t: full[t] for t in TAGS} == {
+            "artists": [{"name": "A", "mbid": UUID}, {"name": "B"}], "album": "Al", "track_number": 3,
+            "album_artists": [{"name": "Various"}], "disc_number": 2, "year": 2026, "isrcs": ["ZZZ992601001"],
+            "mbid": {"recording": UUID}}
+
+    lab(test)
+
+
+def entry(title="T", **more):
+    return {"kind": "track", "title": title, "duration": None, "live": False, "playable": True, "browsable": False,
+            **more}
+
+
+def test_ids_stay_with_their_source(tmp_path):
+    register = Register(tmp_path)
+    a, b, c = (register.remember(name, [("key", entry(name), None)])[0].id for name in ("a", "b", "c"))
+    lead = lambda: [register.item(id).id for id in (a, b, c)]  # noqa: E731
+    assert lead() == [a, b, c]
+
+    joined = register.join(c, b)
+    assert joined.id == b and joined.aliases == (c,) and lead() == [a, b, b]  # b was known first
+    assert register.join(b, a).id == a and lead() == [a, a, a]
+    assert register.join(c, b).aliases == (b, c)  # they are one already
+    assert register.remember("c", [("key", entry("new"), None)])[0].id == a  # a later sighting changes nothing
+
+    kept, part = register.split(b, {b, c})
+    assert (kept.id, kept.split_into, part.id, part.aliases) == (a, (b,), b, (c,)) and lead() == [a, b, b]
+    assert register.join(a, b).split_into == ()
+    kept, part = register.split(a, {a})  # naming the other part comes to the same
+    assert (kept.id, part.id, part.aliases) == (a, b, (c,))
+
+    register.close()
+    register = Register(tmp_path)
+    assert lead() == [a, b, b] and register.item(a).split_into == (b,)
+    register.close()
+
+
+def test_what_can_not_be_joined_or_split(tmp_path):
+    register = Register(tmp_path)
+    a, b, gone = (register.remember(name, [("key", entry(), None)])[0].id for name in ("a", "b", "gone"))
+    album = register.remember("a", [("album", entry() | {"kind": "album"}, None)])[0].id
+    register.join(a, gone)
+    register.mark_gone(gone)
+    assert not register.item(gone).gone  # its other source still has it
+    lonely = register.remember("x", [("key", entry(), None)])[0].id
+    register.mark_gone(lonely)
+    for wrong in (lambda: register.join(a, album), lambda: register.join(a, "none"), lambda: register.join(a, lonely),
+                  lambda: register.split(a, {gone}), lambda: register.split(a, {a, gone}),
+                  lambda: register.split(a, set()), lambda: register.split(a, {b}),
+                  lambda: register.split("none", {a})):
+        with pytest.raises(ValueError):
+            wrong()
+        assert not register.db.in_transaction
+    register.mark_gone(a)
+    assert register.item(a).gone and register.item(gone).gone
+    register.close()
+
+
+def test_a_joined_item_never_mixes_two_releases(tmp_path):
+    register = Register(tmp_path)
+
+    def joined(first, second):
+        ids = [register.remember(name, [(f"{first}{second}", entry(**tags), None)])[0].id
+               for name, tags in (("a", first), ("b", second))]
+        item = register.join(*ids).item
+        return {k: v for k, v in item.items() if k in TAGS}
+
+    other = {"album": "Best of", "track_number": 9, "year": 1999, "artists": [{"name": "X"}], "isrcs": ["I"]}
+    assert joined({"album": "First"}, other) == {"album": "First", "artists": [{"name": "X"}], "isrcs": ["I"]}
+    assert joined({"year": 2020, "isrcs": ["J"]}, other) == other | {"isrcs": ["J"]}
+    assert joined({"track_number": 4}, {"artists": [{"name": "X"}]}) == {
+        "track_number": 4, "artists": [{"name": "X"}]}
+    register.close()
+
+
+def test_a_joined_item_over_the_api(lab):
+    async def test(it):
+        one, two = await it.shelf("one", "x"), await it.shelf("two", "x")
+        a, b = (i["id"] for i in (await it.good("/api/v1/search?q=x"))["items"])
+        it.register.join(a, b)
+        item = await it.good(f"/api/v1/items/{b}")
+        assert item["id"] == a and item["aliases"] == [b]
+        assert [s["instance"] for s in item["sources"]] == ["one", "two"]
+        one.acts = {"item": sdk.Gone()}
+        item = await it.good(f"/api/v1/items/{a}")
+        assert item["id"] == a and item["playable"]
+        assert [s["instance"] for s in (await it.good(f"/api/v1/items/{a}"))["sources"]] == ["two"]
+        two.acts = {"item": sdk.Gone()}
+        assert await it.problem(f"/api/v1/items/{a}") == "item-gone"
+        assert await it.problem(f"/api/v1/items/{b}") == "item-gone"
+
+        one.acts = two.acts = {}
+        await it.good("/api/v1/search?q=x")  # listed again
+        it.register.split(a, {b})
+        assert (await it.good(f"/api/v1/items/{a}"))["split_into"] == [b]
+        assert (await it.good(f"/api/v1/items/{b}"))["id"] == b
+
+    lab(test)
+
+
+def test_a_register_from_before_items_could_be_joined(tmp_path, monkeypatch):
+    db = sqlite3.connect(tmp_path / "register.db", autocommit=True)
+    db.executescript("""
+        CREATE TABLE items (id TEXT PRIMARY KEY, instance TEXT NOT NULL, key TEXT NOT NULL, item TEXT NOT NULL,
+                            gone INTEGER NOT NULL DEFAULT 0) STRICT;
+        CREATE TABLE art (id TEXT PRIMARY KEY, instance TEXT NOT NULL, path TEXT NOT NULL) STRICT;
+        PRAGMA user_version = 1;""")
+    for name in "ab":
+        db.execute("INSERT INTO items VALUES (?, ?, 'key', ?, 0)", (
+            store.public_id("item", name, "key"), name, json.dumps(entry(name))))
+    run = store.run
+    with monkeypatch.context() as patched:  # cut short: nothing of it may stay
+        patched.setattr(store, "run", lambda db, script: (run(db, script), 1 / 0))
+        with pytest.raises(ZeroDivisionError):
+            Register(tmp_path)
+    assert db.execute("PRAGMA user_version").fetchone() == (1,)
+    assert "cluster" not in db.execute("SELECT sql FROM sqlite_schema WHERE name = 'items'").fetchone()[0]
+    db.close()
+    register = Register(tmp_path)
+    a, b = (store.public_id("item", name, "key") for name in "ab")
+    assert register.item(a).item["title"] == "a" and register.item(b).id == b
+    assert register.join(a, b).aliases == (b,)
     register.close()
 
 

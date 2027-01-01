@@ -77,7 +77,10 @@ function formatOf(format) {
 
 function row(item) {
   const length = item.live ? "live" : item.duration == null ? null : time(item.duration);
-  const facts = [item.subtitle, item.kind, length, formatOf(item.sources[0]?.format),
+  const by = item.artists?.map((artist) => artist.name).join(", ") || item.subtitle;
+  const place = [item.disc_number ? `disc ${item.disc_number}` : null,
+    item.track_number ? `${item.kind} ${item.track_number}` : item.kind].filter(Boolean).join(", ");
+  const facts = [by, item.album, item.year, place, length, formatOf(item.sources[0]?.format),
     item.sources.length ? null : "no source for now"].filter(Boolean).join(" · ");
   return make("li", { "data-id": item.id, class: item.id === current ? "current" : null },
     make("span", { class: "grow" }, make("strong", {}, item.title), make("div", { class: "quiet" }, facts)),

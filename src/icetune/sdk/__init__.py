@@ -85,7 +85,15 @@ class Held:
 
 
 @dataclass
+class Artist:
+    name: str
+    mbid: str | None = None
+
+
+@dataclass
 class Item:
+    """What the source doesn't say stays out: None or empty means "not known", so never fill in 0 or "Unknown"."""
+
     key: str  # the source's own name for it, stable for good
     kind: str
     title: str
@@ -97,6 +105,15 @@ class Item:
     downloadable: bool = False
     format: Format | None = None
     art: File | Url | None = None
+    # As in Metadata. Give what the source's list has anyway; an app then needs no request for each entry.
+    artists: list[Artist] = field(default_factory=list)
+    album: str | None = None
+    album_artists: list[Artist] = field(default_factory=list)
+    track_number: int | None = None
+    disc_number: int | None = None
+    year: int | None = None
+    isrcs: list[str] = field(default_factory=list)
+    mbid: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -116,15 +133,15 @@ class Stream:
 @dataclass
 class Metadata:
     title: str | None = None
-    artists: list[str] = field(default_factory=list)
-    album: str | None = None
-    album_artist: str | None = None
-    track_number: int | None = None
+    artists: list[Artist] = field(default_factory=list)  # each on its own, in the source's order
+    album: str | None = None  # the release's title
+    album_artists: list[Artist] = field(default_factory=list)
+    track_number: int | None = None  # on its disc, from 1
     disc_number: int | None = None
-    year: int | None = None
+    year: int | None = None  # when this release came out, not the first one
+    isrcs: list[str] = field(default_factory=list)
+    mbid: dict[str, str] = field(default_factory=dict)  # by entity: recording, track, release, release_group, artist
     genres: list[str] = field(default_factory=list)
-    isrc: str | None = None
-    mbid: dict[str, str] = field(default_factory=dict)
     license: str | None = None
 
 
