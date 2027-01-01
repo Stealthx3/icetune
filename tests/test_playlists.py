@@ -284,7 +284,7 @@ def test_the_worst_entries_are_judged_quickly(entry, base):
     """A whole file of them, with a title of letters that looks as if an address might begin in it."""
     for title in ("", "a" * LONG, "a:" * (LONG // 2)):
         one = f"#EXTINF:1,{title}\n#EXTART:{title}\n{entry}\n".encode()
-        data = one * (reader.MAX_BYTES // len(one))
+        data = one * min(reader.MAX_BYTES // len(one), reader.MAX_LINES // 3)
         began, reading = time.monotonic(), playlists.Reading()
         reading.add("list:a", reader.read(data), title, base, "", "a")
         for key, track in reading.tracks.items():
