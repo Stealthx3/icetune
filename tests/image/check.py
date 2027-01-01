@@ -118,6 +118,9 @@ def panel(own_token):
         browser.test("player", lambda page: browser.player(page, ADDRESS, own_token, check), check)
     else:
         print("no browser here: the pages themselves aren't tested")
+    if "GECKOWEBDRIVER" in os.environ:
+        browser.test("player in Firefox", lambda page: browser.firefox(page, ADDRESS, own_token, check), check,
+                     browser.Firefox)
 
 
 def opened():

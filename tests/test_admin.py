@@ -213,6 +213,12 @@ def test_the_cookie(panel):
         assert it.set.startswith("__Host-icetune_admin=") and "; Secure" in it.set
         assert (await it.good("GET", "/api/state"))["warning"] is None
 
+        # Browsers ignore this header over HTTP and complain about it.
+        for scheme, sent in (("https", "same-origin"), ("http", None)):
+            for path in ("/", "/api/nothing"):
+                async with it.http.get(path, headers={"Host": it.host, "X-Forwarded-Proto": scheme}) as response:
+                    assert response.headers.get("Cross-Origin-Opener-Policy") == sent, (scheme, path)
+
     panel(test, ICETUNE_ADMIN_NAMES="music.example.test", ICETUNE_ADMIN_PROXY="127.0.0.1")
 
 

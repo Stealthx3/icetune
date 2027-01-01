@@ -11,9 +11,9 @@ HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                                "media-src 'self'; img-src data: blob:; base-uri 'none'; form-action 'none'; "
                                "frame-ancestors 'none'",
-    "Referrer-Policy": "no-referrer", "Cross-Origin-Opener-Policy": "same-origin",
-    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin",
 }
+HTTPS_HEADERS = {"Cross-Origin-Opener-Policy": "same-origin"}  # over HTTP browsers ignore it, and say so
 
 
 def add(app: web.Application):
@@ -22,7 +22,10 @@ def add(app: web.Application):
 
 
 def page(content: str, kind: str):
-    async def show(_request):
-        return web.Response(text=content, content_type=kind, charset="utf-8", headers=HEADERS)
+    async def show(request):
+        # Anybody may claim HTTPS here: all it brings is a stricter header.
+        secure = request.secure or request.headers.get("X-Forwarded-Proto") == "https"
+        return web.Response(text=content, content_type=kind, charset="utf-8",
+                            headers=HEADERS | (HTTPS_HEADERS if secure else {}))
 
     return show

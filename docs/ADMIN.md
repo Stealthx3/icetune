@@ -70,7 +70,23 @@ docker compose up -d
 
 **If the proxy runs in a container of its own,** it can't reach the server's `127.0.0.1`. Put both on one Docker network,
 send the host name to `http://icetune:8741` instead, and give the proxy a fixed address there, so that
-`ICETUNE_ADMIN_PROXY` stays right.
+`ICETUNE_ADMIN_PROXY` stays right. Take a high one: Docker hands out the lowest first, so a low one may already be
+IceTune's, and the proxy then doesn't start ("Address already in use"). In Compose, for example:
+
+```yaml
+services:
+  icetune:
+    networks: [default, front]
+  proxy:
+    networks:
+      front:
+        ipv4_address: 192.0.2.200
+networks:
+  front:
+    ipam:
+      config:
+        - subnet: 192.0.2.0/24  # an example; any range that your network does not use
+```
 
 Until step 3 is done, signing in is refused, because the browser says `https` and IceTune saw `http`.
 

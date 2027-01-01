@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The panel and the test player in Chrome, as people use them. Speaks WebDriver itself, so nothing has to be installed:
-GitHub's x86_64 runners bring Chrome and its driver. Never on a workstation."""
+"""The panel and the test player in Chrome, as people use them, and a look at Firefox. Speaks WebDriver itself, so
+nothing has to be installed: GitHub's x86_64 runners bring the browsers and their drivers. Never on a workstation."""
 import base64
 import contextlib
 import json
@@ -17,6 +17,10 @@ DRIVER = "http://127.0.0.1:19515"
 
 
 class Browser:
+    driver = ("CHROMEWEBDRIVER", "chromedriver")
+    wish = {"browserName": "chrome", "goog:loggingPrefs": {"browser": "ALL"},
+            "goog:chromeOptions": {"args": ["--headless=new", "--window-size=1000,1200"]}}
+
     def __init__(self, pictures):
         self.pictures, self.at = pathlib.Path(pictures), ""
         self.pictures.mkdir(parents=True, exist_ok=True)
@@ -32,9 +36,7 @@ class Browser:
             raise LookupError(json.load(err)["value"]["message"].splitlines()[0]) from None
 
     def open(self):
-        options = {"args": ["--headless=new", "--window-size=1000,1200"]}
-        made = self.ask("POST", "/session", {"capabilities": {"alwaysMatch": {
-            "browserName": "chrome", "goog:chromeOptions": options, "goog:loggingPrefs": {"browser": "ALL"}}}})
+        made = self.ask("POST", "/session", {"capabilities": {"alwaysMatch": self.wish}})
         self.at = f"/session/{made['sessionId']}"
 
     def run(self, script, *args):
@@ -92,11 +94,16 @@ class Browser:
         return fits
 
 
-def test(name, use, check):
+class Firefox(Browser):
+    driver = ("GECKOWEBDRIVER", "geckodriver")
+    wish = {"browserName": "firefox", "moz:firefoxOptions": {"args": ["-headless"]}}
+
+
+def test(name, use, check, kind=Browser):
     """Runs `use(page)` in a browser of its own."""
-    driver = subprocess.Popen([os.path.join(os.environ["CHROMEWEBDRIVER"], "chromedriver"), "--port=19515"],
-                              stdout=subprocess.DEVNULL)
-    page = Browser(os.environ["SCREENSHOTS"])
+    place, program = kind.driver
+    driver = subprocess.Popen([os.path.join(os.environ[place], program), "--port=19515"], stdout=subprocess.DEVNULL)
+    page = kind(os.environ["SCREENSHOTS"])
     try:
         for _ in range(100):
             with contextlib.suppress(OSError):
@@ -259,3 +266,25 @@ def player(page, address, token, check):
     check("player: disconnecting stops the sound", page.run(
         "const a = document.getElementById('audio'); return a.paused && !a.getAttribute('src')"))
     silent(page, check)
+
+
+def firefox(page, address, token, check):
+    """It plays, or says that there is nothing to play on, as on a runner without a sound device."""
+    page.ask("POST", "/url", {"url": f"{address}/player"})
+    page.write("token", token)
+    page.press("Connect")
+    page.press("Open Albums")
+    page.click("(//*[@id='items']//button[starts-with(@aria-label, 'Open ')])[1]")
+    page.click("(//button[starts-with(@aria-label, 'Play ')])[1]")
+    page.find("//*[@id='now' and (contains(., 'source:') or @class='problem')]")
+    end = time.monotonic() + 15
+    while time.monotonic() < end and not (fine := page.run(
+            "return document.getElementById('audio').currentTime > 0.3") or "no sound device" in page.text("now")):
+        time.sleep(0.1)
+    check("player in Firefox: plays, or says that there is no sound device", fine, page.text("now"))
+    print("     it says:", page.text("now"))
+    seen = []
+    for _ in range(40):
+        page.keys(TAB)
+        seen.append(page.run("const a = document.activeElement; return [document.hasFocus(), a.id || a.textContent]"))
+    print("     Tab goes to:", seen)
