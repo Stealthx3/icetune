@@ -146,9 +146,16 @@ def test_only_the_x_headers_that_the_manifest_names():
             headers(m, **{name: "k"})
 
 
+def test_control_headers_that_sources_ask_for():
+    names = ["X-Api-Key", "X-Auth-Token", "X-Client-Id", "X-App-Version", "X-Requested-With", "X-User-Agent",
+             "X-Concert-Id", "X-Tip"]
+    assert manifest(headers=names).headers == {name.lower() for name in names}
+
+
 @pytest.mark.parametrize("name", [
     "X-Forwarded-For", "X-Forward-For", "X-Originating-IP", "X-ClientIP", "X-Client-IP", "X-Override-URL", "X-Real-IP",
     "X-Envoy-Original-Path", "X-Middleware-Subrequest", "X-Original-URL", "X-HTTP-Method-Override",
+    "X-IP", "X-URL", "X-User", "X-User-Id", "X-Port", "X-SSL-Client-Verify", "X-Client-Cert", "X-Auth-Request-Email",
     "Host", "X-", "X_A"])
 def test_headers_that_no_manifest_may_name(name):
     with pytest.raises(manifests.ManifestError, match="headers"):
