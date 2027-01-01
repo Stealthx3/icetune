@@ -460,7 +460,7 @@ def test_one_bad_item_doesn_t_cost_the_page(run, caplog):
         assert [(i.key, i.art) for i in items] == [("one", None), ("art", None)]
 
     run(test)
-    assert "left out 2 of 4 items" in caplog.text and "left out the artwork of 1" in caplog.text
+    assert "left out 2 of 4 items" in caplog.text and "left out parts of 1" in caplog.text
 
 
 # Streams
