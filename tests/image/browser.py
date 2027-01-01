@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The panel and the test player in Chrome, as people use them. Speaks WebDriver itself, so nothing has to be installed: GitHub's
-x86_64 runners bring Chrome and its driver. Never on a workstation."""
+"""The panel and the test player in Chrome, as people use them. Speaks WebDriver itself, so nothing has to be installed:
+GitHub's x86_64 runners bring Chrome and its driver. Never on a workstation."""
 import base64
 import contextlib
 import json
@@ -154,8 +154,8 @@ def panel(page, address, code, check, status_with):
     check("browser: a connector can be removed and added", True)
     page.press("Code for another device")
     check("browser: it makes a code for another device", page.text("new-code").count("-") == 3)
-    check("browser: the page fits a computer and a phone", page.look("panel-4-panel") and page.look("panel-5-phone", 360)
-          and page.look("panel-6-dark", dark=True))
+    check("browser: the page fits a computer and a phone", page.look("panel-4-panel")
+          and page.look("panel-5-phone", 360) and page.look("panel-6-dark", dark=True))
     page.press("Sign out")
     page.find("//input[@id='code']")
     page.ask("POST", "/refresh")
@@ -201,8 +201,9 @@ def player(page, address, token, check):
     check("player: plays a track", hears(), page.text("now"))
     check("player: names the source's format", "source: pcm in wav" in page.text("now"), page.text("now"))
     page.click("//summary[contains(., 'Last answer')]")
-    check("player: shows the answer without the stream's address", '"source_format"' in page.text("answer")
-          and "/api/v1/streams/…" in page.text("answer"), page.text("answer"))
+    answer = page.text("answer")
+    check("player: shows the answer without the stream's address", '"source_format"' in answer
+          and "/api/v1/streams/…" in answer, answer)
     check("player: the page fits a computer and a phone", page.look("player-2-playing")
           and page.look("player-3-phone", 360) and page.look("player-4-dark", dark=True))
     page.press("All connectors")

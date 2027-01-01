@@ -26,9 +26,9 @@ def test_the_page_needs_no_token_and_opens_nothing_else(lab):  # noqa: F811
 
 
 def test_it_loads_nothing_from_elsewhere_and_shows_text_as_text():
+    unwanted = r"https?://|@import|innerHTML|insertAdjacentHTML|eval\(|localStorage|document\.cookie"
     for file, _ in player.FILES.values():
-        text = (FOLDER / file).read_text(encoding="utf-8")
-        assert not re.search(r"https?://|@import|innerHTML|insertAdjacentHTML|eval\(|localStorage|document\.cookie", text)
+        assert not re.search(unwanted, (FOLDER / file).read_text(encoding="utf-8")), file
 
 
 def test_it_uses_only_what_the_contract_describes():

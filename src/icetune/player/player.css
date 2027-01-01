@@ -4,7 +4,8 @@
   --bad: light-dark(#a3201d, #ff9a92); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; background: Canvas; color: CanvasText; }
+body { margin: 0; font: 1rem/1.5 system-ui, sans-serif; background: Canvas; color: CanvasText;
+  overflow-wrap: anywhere; }
 header, main { max-width: 56rem; margin: 0 auto; padding: 1rem; }
 header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem;
   border-bottom: 1px solid var(--line); }
@@ -13,7 +14,7 @@ h1 { font-size: 1.4rem; margin: 0; }
 h2 { font-size: 1.15rem; margin: 1rem 0 .25rem; }
 .quiet { opacity: .75; }
 .problem { color: var(--bad); margin: .25rem 0; }
-.grow { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.grow { flex: 1 1 14rem; min-width: 0; }
 .row { display: flex; gap: .5rem; }
 .list { list-style: none; margin: .5rem 0; padding: 0; border: 1px solid var(--line); border-radius: .5rem; }
 .list:empty { display: none; }
@@ -21,7 +22,7 @@ h2 { font-size: 1.15rem; margin: 1rem 0 .25rem; }
 .list > li + li { border-top: 1px solid var(--line); }
 .list > .current { background: var(--soft); }
 label { font-weight: 600; }
-input { font: inherit; width: 100%; max-width: 30rem; padding: .45rem .6rem; border: 1px solid var(--line);
+input { font: inherit; width: 100%; min-width: 0; max-width: 30rem; padding: .45rem .6rem; border: 1px solid var(--line);
   border-radius: .35rem; background: Field; color: FieldText; }
 button { font: inherit; padding: .4rem .8rem; border: 1px solid var(--line); border-radius: .35rem;
   background: var(--soft); color: inherit; cursor: pointer; }
