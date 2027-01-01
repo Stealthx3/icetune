@@ -64,7 +64,7 @@ def test_m3u():
     song, radio, two, live = found.entries
     assert (song.place, song.title, song.album, song.duration) == (
         "music/a song.mp3", "Somebody - A song", "An album", 215)
-    assert (radio.title, radio.duration, radio.live, radio.album) == ("Radio One", None, True, None)
+    assert (radio.title, radio.duration, radio.live, radio.album) == ("Radio One", None, True, "")
     assert (two.title, two.duration, two.live) == ("", None, False) and live.title == ""
 
 

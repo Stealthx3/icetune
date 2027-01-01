@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 
 import browser
+import killed
 
 ADDRESS = f"http://127.0.0.1:{os.environ['ICETUNE_PORT']}"
 COMPOSE = ["docker", "compose", "-p", "icetune-image-test"]
@@ -391,6 +392,7 @@ def main():
     until("recovers when it is back", "ok")
     refusing(token)
     data_folders()
+    killed.test(run, check)
     began = time.monotonic()
     compose("down", "-t", "10")  # the volumes stay
     check("stops when asked", time.monotonic() - began < 9, time.monotonic() - began)

@@ -67,6 +67,19 @@ async def main():
         stream = await fixture.resolve(found.key)
         with open(fixture.folder.open(stream.source.path), "rb") as f:
             check("IceTune opens the file it names", f.read(4) == b"RIFF", stream.source.path)
+        folder = Path("/extensions/playlists")
+        folder.mkdir()
+        (folder / "a.xspf").write_text("<playlist><title>Evening</title><trackList><track><location>a.mp3</location>"
+                                       "</track><track><location>http://nas.local/b</location></track></trackList>"
+                                       "</playlist>")
+        lists = supervisor.add("playlists", built_in()["playlists"])
+        check("the playlists connector starts", await until(lambda: lists.status == "ok"), lists.problem or "ok")
+        shown, = (await lists.browse(None, 50)).items
+        entry, = (await lists.browse(shown.key, 50)).items
+        path = (await lists.resolve(entry.key)).source.path
+        check("it reads a playlist", (shown.title, path) == ("Evening", "a.mp3"), f"{shown.title}, {path}")
+        check("  and says what it left out", "1 in your home network" in lists.note, lists.note)
+        await supervisor.remove("playlists")
         station = (await fixture.search("loop", ["station"], 5)).items[0]
         audio = fixture.listen(station.key)
         size = sum([len(await anext(audio)) for _ in range(5)])
