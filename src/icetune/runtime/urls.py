@@ -2,53 +2,16 @@
 """Checks an address as text, before anything is done with it: one that a connector asks for or returned, and one that a
 redirect leads to. The egress gateway (gateway.py) checks what the text can't say: where a name leads."""
 import base64
-import ipaddress
 import json
 import re
 import unicodedata
-from dataclasses import dataclass
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 
-from icetune.manifest import DEFAULT_PORTS, Manifest
+from icetune.addresses import BLOCKED_PORTS, DEFAULT_PORTS, NAME, Address, UrlError, at_home, fit, public, split
+from icetune.manifest import Manifest
 
-NAME = re.compile(r"([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59})")
-# Names that mean the home network or this machine (RFC 6761, 6762, 8375, 9476 and common router names).
-LOCAL = ("localhost", "local", "internal", "intranet", "lan", "home", "corp", "private", "arpa", "test", "invalid",
-         "example", "onion", "alt")
-NAT64 = ipaddress.ip_network("64:ff9b::/96")
-REFUSED_V6 = [ipaddress.ip_network(n) for n in ("::/96", "64:ff9b:1::/48", "2001::/32")]
-GLOBAL_V6 = ipaddress.ip_network("2000::/3")  # the only range given out; Python also counts fec0::/10 as public
-# Python counts these as public: addresses that the next router answers to, the old 6to4 relays, and Azure's own service
-# for its machines.
-REFUSED_V4 = [ipaddress.ip_network(n) for n in (
-    "192.0.0.0/24",  # pii-scan: allow (a special range)
-    "192.88.99.0/24",  # pii-scan: allow (a special range)
-    "168.63.129.16/32")]  # pii-scan: allow (a fixed address, the same for everybody)
-# What browsers refuse, too (fetch.spec.whatwg.org, "bad port"): other services could take a request for commands.
-BLOCKED_PORTS = frozenset((
-    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109,
-    110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531,
-    532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060,
-    5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080))
-
-
-class UrlError(Exception):
-    pass
-
-
-def public(address) -> bool:
-    """Whether an address is on the public internet. IPv6 forms that carry an IPv4 address are judged by it."""
-    if address.version == 6:
-        carried = address.ipv4_mapped or address.sixtofour
-        if address in NAT64:
-            carried = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
-        if carried:
-            return public(carried)
-        if address not in GLOBAL_V6 or any(address in network for network in REFUSED_V6):
-            return False
-    elif any(address in network for network in REFUSED_V4):
-        return False
-    return address.is_global and not address.is_multicast
+__all__ = ["BLOCKED_PORTS", "DEFAULT_PORTS", "NAME", "Address", "Redactor", "UrlError", "at_home", "check", "public",
+           "split"]
 
 
 def declared(manifest: Manifest, scheme, host, port, settings) -> bool:
@@ -71,47 +34,11 @@ def fits(entry, scheme, port) -> bool:
     return scheme in entry.schemes and (entry.ports is None or port in entry.ports and port not in other)
 
 
-@dataclass(frozen=True)
-class Address:
-    scheme: str
-    host: str
-    port: int
-    path: str
-    query: str
-
-
-def split(url: str) -> Address:
-    """Raises ValueError."""
-    parts = urlsplit(url)
-    port = DEFAULT_PORTS.get(parts.scheme) if parts.port is None else parts.port
-    return Address(parts.scheme, parts.hostname, port, parts.path or "/", parts.query)
-
-
 def check(manifest: Manifest, url, settings: dict, secrets: list[str], tokens=()) -> bool:
     """Raises UrlError, or returns whether the connector's own headers may go with the request. `tokens` may go to an
     open host too, but over https only."""
-    if not isinstance(url, str) or not 1 <= len(url) <= 4096 or not re.fullmatch(r"[\x21-\x7e]+", url) or "\\" in url:
-        raise UrlError("not an address")
-    try:
-        at = split(url)
-        scheme, host, port = at.scheme, at.host, at.port
-    except ValueError:
-        raise UrlError("not an address") from None
-    if scheme not in ("http", "https") or not host:
-        raise UrlError("must be an http or https address")
-    if "@" in urlsplit(url).netloc:
-        raise UrlError("must not hold a user name or password")
-    if port in BLOCKED_PORTS:
-        raise UrlError("has a port that belongs to another service")
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        # This also refuses 2130706433, 0x7f.1 and 0177.0.0.1, which some resolvers read as addresses.
-        if not NAME.fullmatch(host) or host.rsplit(".", 1)[-1] in LOCAL:
-            raise UrlError("must name a public host") from None
-    else:
-        if "%" in host or not public(address):
-            raise UrlError("must not point at a private or special address")
+    at = fit(url)
+    scheme, host, port = at.scheme, at.host, at.port
     own = declared(manifest, scheme, host, port, settings)
     if own:
         return True

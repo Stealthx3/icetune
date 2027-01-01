@@ -2,6 +2,7 @@
 """The supervisor, the channel and the SDK together. Connectors run in a thread behind a stand-in for the launcher;
 the isolation test runs them in the real runner."""
 import asyncio
+import importlib
 import json
 import logging
 import os
@@ -80,8 +81,9 @@ class FakeLauncher:
         except EOFError:  # stopped while it was starting
             return
         cls = Odd
-        if msg["entry"].endswith("FixtureConnector"):
-            from icetune.connectors.fixture import FixtureConnector as cls
+        if msg["entry"].startswith("icetune.connectors."):
+            module, _, name = msg["entry"].partition(":")
+            cls = getattr(importlib.import_module(module), name)
         serve.run(cls, sock, start)
         self.end(msg["instance"], sock, "exited")
 

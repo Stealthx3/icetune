@@ -32,12 +32,18 @@ class Session:
         self.asked = {}  # our own questions by id: the future answer, the pieces that came ahead of it, and what fails
         self.places = asyncio.Semaphore(QUESTIONS)
         self.numbers = itertools.count(1)
+        self.noted = None
 
     def send(self, obj):
         self.writer.write(wire.message(obj))
 
     def log(self, text):
         self.send({"log": str(text)[:wire.TEXT]})
+
+    def note(self, text):
+        if text != self.noted:
+            self.send({"note": None if text is None else str(text)[:wire.TEXT]})
+            self.noted = text
 
     async def ask(self, what, error=sdk.NotFound, **args):
         """The answer and the pieces that came with it. The place is free only when IceTune has answered, even if the
@@ -164,7 +170,9 @@ def run(connector_class, channel, start) -> None:
         try:
             await session.run(connector_class(sdk.Context(start["instance"], start["settings"], session)))
         except Exception as err:
-            session.send({"fatal": f"{type(err).__name__}: {err}"[:wire.TEXT]})
+            # A ConnectorError's text is written for people.
+            text = str(err) if isinstance(err, sdk.ConnectorError) and str(err) else f"{type(err).__name__}: {err}"
+            session.send({"fatal": text[:wire.TEXT]})
             await writer.drain()
         finally:
             writer.close()

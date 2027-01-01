@@ -67,6 +67,7 @@ class Shelf(sdk.Connector):
 
     async def browse(self, parent, limit, cursor):
         await self.act("browse")
+        self.context.note(self.it.note)
         return sdk.page(list(self.it.items.values()), limit, cursor)
 
     async def resolve(self, key):
@@ -83,7 +84,7 @@ class Shelf(sdk.Connector):
 class OnShelf:
     def __init__(self, *titles):
         self.items = {t: sdk.Item(t, "track", t, playable=True) for t in titles}
-        self.acts, self.asked, self.streams, self.metadata = {}, [], {}, None
+        self.acts, self.asked, self.streams, self.metadata, self.note = {}, [], {}, None, None
 
 
 class Launcher(FakeLauncher):

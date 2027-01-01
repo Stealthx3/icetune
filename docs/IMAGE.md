@@ -32,6 +32,8 @@ IceTune then answers on port 8740 of this computer only. To look and listen, ope
 <http://127.0.0.1:8740/player> and enter the token. It uses the client API as any app does, shows each answer, and forgets
 the token when the page is closed or reloaded.
 
+Playlists are the first real source: [`PLAYLISTS.md`](PLAYLISTS.md).
+
 Before opening it to other devices, put a reverse proxy with HTTPS before it: tokens and stream addresses would otherwise
 cross the network in the clear.
 

@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The playlists connector (F2): M3U, PLS and XSPF from an address or from files, with entries that point anywhere.
+manifest: 0
+id: playlists
+name: Admin playlists
+version: 0.1.0
+summary: Playlists the administrator adds, from an address or as files.
+kind: code
+entry: icetune.connectors.playlists:PlaylistsConnector
+api: "0.1"
+capabilities: [browse, resolve]
+content: [playlist, track, station]
+instances: multiple
+settings:
+  - key: source
+    type: url
+    label: Playlist address
+    help: An M3U, PLS or XSPF playlist on the internet. Leave it empty to use files instead.
+  - key: folder
+    type: path
+    label: Folder
+    help: >-
+      Without an address, every playlist file in this folder is shown. The folder is inside extensions/playlists on
+      IceTune's extensions volume; leave it empty for that folder itself.
+hosts: []
+# The connector reads the playlist (setting:source); IceTune fetches what its entries point to (content).
+open_hosts:
+  from: ["setting:source", content]
+  schemes: [https, http]
+  ports: any
+  purpose: The playlist itself and the streams its entries point to
+license: GPL-3.0-or-later
+homepage: https://github.com/Stealthx3/icetune
+author: IceSuite

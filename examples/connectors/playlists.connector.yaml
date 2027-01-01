@@ -1,23 +1,29 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Sketch of F2's admin playlists connector: M3U, PLS and XSPF files or URLs whose entries point anywhere.
+# F2's playlists connector: M3U, PLS and XSPF from an address or from files, with entries that point anywhere.
 manifest: 0
 id: playlists
 name: Admin playlists
 version: 0.1.0
-summary: Playlists the administrator adds, as files or URLs.
+summary: Playlists the administrator adds, from an address or as files.
 kind: code
 entry: icetune.connectors.playlists:PlaylistsConnector
 api: "0.1"
-capabilities: [browse, resolve, live]
+capabilities: [browse, resolve]
 content: [playlist, track, station]
 instances: multiple
 settings:
   - key: source
     type: url
-    label: Playlist URL
-    help: An M3U, PLS or XSPF URL. Leave empty to upload a file instead.
+    label: Playlist address
+    help: An M3U, PLS or XSPF playlist on the internet. Leave it empty to use files instead.
+  - key: folder
+    type: path
+    label: Folder
+    help: >-
+      Without an address, every playlist file in this folder is shown. The folder is inside extensions/playlists on
+      IceTune's extensions volume; leave it empty for that folder itself.
 hosts: []
-# The connector's process reads the playlist (setting:source); IceTune fetches what its entries point to (content).
+# The connector reads the playlist (setting:source); IceTune fetches what its entries point to (content).
 open_hosts:
   from: ["setting:source", content]
   schemes: [https, http]

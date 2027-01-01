@@ -37,6 +37,7 @@ Planned for F1:
 - [Container image](docs/IMAGE.md): build it, start it, try it in the test player, what is in it
 - [Items](docs/ITEMS.md): their fields, sources and ids, for apps and connectors
 - [Admin panel](docs/ADMIN.md): sign in, open it to your home network
+- [Playlists](docs/PLAYLISTS.md): from an address or files, which entries work, what to do with the others
 - [Plan](docs/PLAN.md)
 - [Decision & action log](docs/DECISIONS.md)
 - [Changelog](docs/CHANGELOG.md)

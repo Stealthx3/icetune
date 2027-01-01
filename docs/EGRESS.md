@@ -4,7 +4,8 @@ Every request that leaves IceTune goes through one module, [`gateway.py`](../src
 no network: they ask for a request over their private channel, and IceTune makes it and hands back the answer. This page is
 the design, with the points of its security reading of 1 January 2027, and says what the administrator can set.
 
-Not built yet: no built-in connector uses it so far, and the client API doesn't play from addresses. Both come next in F2.
+The [playlists connector](PLAYLISTS.md) uses it. Not built yet: the client API doesn't play from addresses. That comes next in
+F2.
 
 ## For the administrator: your home's own public address
 
@@ -48,7 +49,9 @@ hear that the administrator has to look at the panel.
   `ports` has exactly one scheme. In `open_hosts`, 80 in a list never counts for https, nor 443 for http.
 - **A `setting:` address counts with scheme, host and port,** so a password for an https address never goes over http.
 - **Ports of other services are refused,** the same list as in browsers, such as 22 and 25.
-- **`lan`** isn't part of this yet.
+- **`lan`** isn't part of this yet. If a connector's own request leads into the home network, the panel says so at the
+  connector. The connector itself hears the same text as for any address that can't be reached: with names of its choice it
+  could otherwise find out what is there.
 
 **A connector with `content` can send anything it knows to anybody,** its secrets included: it returns an address that holds
 them, and pictures load without anybody playing something. IceTune refuses addresses that hold a secret openly, which catches

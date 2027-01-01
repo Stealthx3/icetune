@@ -285,6 +285,7 @@ function showInstances(instances) {
       make("span", { class: "grow" }, make("strong", {}, it.name), " ",
         make("span", { class: "quiet" }, it.id === it.connector ? it.id : `${it.id}, ${it.connector}`),
         it.problem ? make("div", { class: "problem" }, it.problem) : null,
+        it.note ? make("div", { class: "quiet" }, `The connector says: ${it.note}`) : null,
         it.old.length ? make("div", { class: "quiet" }, `It no longer has these settings: ${it.old.join(", ")}. `
           + "Their old values are hidden. Change and save it to remove them. A version that has them, "
           + "such as an older one, then needs them entered again.") : null),

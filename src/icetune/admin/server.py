@@ -293,10 +293,11 @@ class Panel:
         elif not kept:
             problem = "It was removed from the terminal, and runs until IceTune starts again or you remove it here."
         else:
-            problem = instance.problem
+            problem = instance.problem or instance.refusal
             if not problem and networked(manifest) and (why := self.supervisor.gateway.own.cut_off()):
                 problem = f"It reaches nothing. {why}"
         return {"id": name, "name": title, "connector": connector, "problem": problem,
+                "note": instance.note if instance else None,
                 "status": shown_status(instance) if instance else "disabled", "known": bool(kept and manifest),
                 "settings": {k: v for k, v in values.items() if k not in secret},
                 "secrets": sorted(secret.keys() - old), "old": old,
