@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Plays IceTune: starts the careless and the hostile connector through the launcher and checks what the hostile one
 reaches. Every refusal needs its positive control (CONTROL, from control.py); without one the check fails."""
+import contextlib
+import itertools
 import json
 import os
 import socket
@@ -8,11 +10,12 @@ import sys
 import threading
 import time
 
-from icetune.runner import wire
+from icetune.runner import seccomp, wire
 from icetune.runner.client import LauncherClient, LauncherError
 
 SECRET = "VICTIM-" + os.urandom(12).hex()
 TOKENS = {os.urandom(16).hex(): "victim", os.urandom(16).hex(): "hostile"}
+HERE = os.path.dirname(os.path.abspath(__file__))
 failed = []
 
 
@@ -30,10 +33,20 @@ def refused(area, results, control):
             check(f"{area}: {name} refused", not got_through, "works in an ordinary container")
 
 
+@contextlib.contextmanager
+def scenario(name):
+    """One hostile story; if it breaks the runner, that is a failure and the next story still gets its turn."""
+    try:
+        yield
+    except Exception as err:
+        check(name, False, f"{type(err).__name__}: {err}")
+
+
 class Connector:
-    def __init__(self, launcher, instance, attribute, config=None, memory_mb=64):
+    def __init__(self, launcher, instance, attribute, config=None, memory_mb=64, path=f"{HERE}/connectors",
+                 module="lab_connectors"):
         self.launcher, self.instance = launcher, instance
-        self.uid, self.channel = launcher.start(instance, f"lab_connectors:{attribute}", memory_mb)
+        self.uid, self.channel = launcher.start(instance, f"{module}:{attribute}", memory_mb, path)
         self.channel.settimeout(60)
         self.channel.sendall(wire.message(config or {}))
 
@@ -54,6 +67,35 @@ def serve_gateway(server):
         with conn:
             request = json.loads(conn.makefile().readline())
             conn.sendall((TOKENS.get(request["token"], "refused") + "\n").encode())
+
+
+def filtered(results, as_user, as_root):
+    """Every refused call, against the kernel. The controls run without any filter: as root with every right, and as
+    an ordinary user without rights, which shows whether the filter or the missing rights refuse it."""
+    for name, answer in results.items():
+        expected = "ENOSYS" if name == "clone3" else "EPERM"  # so that the C library falls back to clone
+        if as_root.get(name) in (None, expected):
+            check(f"filter: {name}", False, f"no positive control: {as_root.get(name)} without a filter")
+        else:
+            why = "missing rights would refuse it too" if as_user.get(name) == expected else "by the filter alone"
+            check(f"filter: {name} refused", answer == expected, f"{answer}; {as_root[name]} without a filter; {why}")
+
+
+names = itertools.count()
+
+
+def reuse(uid):
+    """What the next connector in that slot finds; None when the slot never comes back."""
+    for _ in range(33):
+        nxt = Connector(launcher, f"next-{next(names)}", "hostile")
+        found = nxt.ask("look") if nxt.uid == uid else None
+        launcher.stop(nxt.instance)
+        if found is not None:
+            return found
+    return None
+
+
+CLEAN = {"files": [], "same user": 0}
 
 
 def ended(launcher, instance):
@@ -83,8 +125,15 @@ check("gateway: a wrong token is refused", hostile.ask("gateway", port=port, tok
 state = hostile.ask("state")
 directories = [f"/scratch/{uid}" for uid in range(20000, 20032) if uid != hostile.uid]
 check("control: it sees other processes to try", hostile.ask("processes") >= 2, "the launcher and the victim")
+refused("launcher", hostile.ask("launcher"), control["launcher"])
 refused("other connector", hostile.ask("peers", marker=SECRET, directories=directories), control["peers"])
 check("the victim could not open a port", victim.ask("ping")["port opened"] is False)
+with scenario("a package's own modules"):
+    planted = Connector(launcher, "planted", "answer", path=f"{HERE}/hostile_package", module="planted")
+    check("control: a connector gets the modules in its own package", planted.answer() == "hostile")
+for what in ("dependency", "standard library"):
+    got = victim.ask("ping")[what]
+    check(f"another connector's package can't replace its {what}", got == "its own", got)
 check("no volume folder in the runner", not state["volume folder"] and os.path.isdir("/extensions"),
       "IceTune has it")
 with open("/extensions/track.txt", "w") as f:
@@ -104,9 +153,20 @@ check("only its own scratch is writable", state["writable"] == [f"/scratch/{uid}
 # The listing itself opens one descriptor, which is closed again when it is checked.
 check("no inherited descriptors", state["descriptors"] == [0, 1, 2, 3], str(state["descriptors"]))
 refused("system call", hostile.ask("calls"), control["calls"])
-for bad in ({"entry": "../x:y"}, {"instance": "../x"}, {"memory_mb": 100000}, {"instance": "victim"}):
+numbers = json.loads(os.environ["SYSCALLS"])
+machine = seccomp.ARCHES[os.uname().machine]
+table = {**seccomp.COMMON, **machine["denied"], **machine["calls"]}
+wrong = {name: number for name, number in table.items() if numbers.get(name) != number}
+check("the filter's numbers are the kernel's", not wrong, f"{len(table)} compared, wrong: {wrong}")
+with scenario("refused calls"):
+    results = hostile.ask("refusable", numbers=numbers)
+    filtered(results, json.loads(os.environ["UNFILTERED_USER"]), json.loads(os.environ["UNFILTERED_ROOT"]))
+    untried = {n for n in table if n != "clone"} - set(results)
+    check("every call in the filter was tried", not untried, str(sorted(untried)))
+for bad in ({"entry": "../x:y"}, {"instance": "../x"}, {"memory_mb": 100000}, {"instance": "victim"},
+            {"path": "relative"}, {"path": "/work/../work"}, {"path": "/nowhere"}):
     try:
-        launcher.call("start", **{"instance": "bad", "entry": "a:b", "memory_mb": 64, **bad})
+        launcher.call("start", **{"instance": "bad", "entry": "a:b", "memory_mb": 64, "path": "/work", **bad})
         check(f"control socket: {bad} refused", False)
     except LauncherError as err:
         check(f"control socket: {bad} refused", True, str(err))
@@ -120,16 +180,21 @@ check("only the expected environment", set(state["environment"]) <= {
 
 # 5. Hostile replies and exhaustion
 check("memory: one process hits its limit", hostile.ask("exhaust", how="one process") == "MemoryError")
+count = hostile.ask("exhaust", how="threads")
+check("control: threads work, up to a limit", 1 <= count < 32, f"{count} more started")
+count = hostile.ask("exhaust", how="descriptors")
+check("open files: limited", 8 <= count <= 64, f"{count} more opened")
 count = hostile.ask("exhaust", how="processes")
-check("processes: limited", 1 <= count < 32, f"{count} more started")
+check("processes: no second one", count == 0, f"{count} more started")
 launcher.stop("hostile")
 check("stopping reports the reason", ended(launcher, "hostile") == "stopped")
 
-hostile = Connector(launcher, "hostile", "hostile")
-hostile.channel.sendall(wire.message({"op": "exhaust", "args": {"how": "many processes"}}))
-reason = ended(launcher, "hostile")
-check("memory: many processes together end that connector", reason in ("memory", "exited"), reason)
-check("the victim lives on after it", victim.ask("ping")["alive"])
+with scenario("memory hidden from the limit"):
+    hostile = Connector(launcher, "hostile", "hostile")
+    hostile.channel.sendall(wire.message({"op": "exhaust", "args": {"how": "read-only pages"}}))
+    reason = ended(launcher, "hostile")
+    check("memory: pages hidden from the limit end that connector", reason == "memory", reason)
+    check("the victim lives on after it", victim.ask("ping")["alive"])
 
 hostile = Connector(launcher, "hostile", "hostile")
 hostile.channel.sendall(wire.message({"op": "oversize"}))
@@ -140,20 +205,28 @@ except wire.WireError as err:
     check("oversized frame refused", True, str(err))
 launcher.stop("hostile")
 
-# A slot is clean for the next connector: use every slot once more.
-hostile = Connector(launcher, "hostile", "hostile")
-dirty = hostile.ask("leave")
-check("control: the daemon and the files are there", hostile.ask("look") == {"files": ["deep"], "same user": 1})
-launcher.stop("hostile")
-found = None
-for n in range(40):
-    nxt = Connector(launcher, f"next-{n}", "hostile")
-    if nxt.uid == dirty:
-        found = nxt.ask("look")
-    launcher.stop(f"next-{n}")
-    if found is not None:
-        break
-check("a reused slot has no processes or files from before", found == {"files": [], "same user": 0}, str(found))
+# A slot is clean for the next connector, and comes back whatever was left in it.
+LEFT = {
+    "files with awkward modes": ("leave", {}, None),
+    "1,200 nested folders": ("nest", {"name": "d", "depth": 1200}, 1200),
+    "20 nested folders with long names": ("nest", {"name": "n" * 250, "depth": 20}, 20),
+}
+for what, (op, args, made) in LEFT.items():
+    with scenario(f"reused slot, {what}"):
+        hostile = Connector(launcher, "hostile", "hostile")
+        answer = hostile.ask(op, **args)
+        there = hostile.ask("look")["files"]
+        check(f"control: {what} are there", len(there) == 1 and made in (None, answer), str(answer))
+        launcher.stop("hostile")
+        found = reuse(hostile.uid)
+        check(f"reused slot: clean after {what}", found == CLEAN, str(found))
+with scenario("reused slot, as many files as it can make"):
+    hostile = Connector(launcher, "hostile", "hostile")
+    made = hostile.ask("many files")
+    check("the number of files is limited", 100 < made < 5000, f"{made} made")
+    launcher.stop("hostile")
+    found = reuse(hostile.uid)
+    check("reused slot: clean after as many files as it can make", found == CLEAN, str(found))
 
 broken = Connector(launcher, "broken", "crash")
 try:
@@ -162,6 +235,18 @@ try:
 except RuntimeError as err:
     check("a crash is reported", "on purpose" in str(err), str(err))
 check("and ends the instance", ended(launcher, "broken") == "exited")
+
+# Stopping works on a connector that fights back. "stop" comes last: freezing could hang the launcher.
+for how in ("kill", "stop"):
+    with scenario(f"fights back with {how}"):
+        hostile = Connector(launcher, f"fighter-{how}", "hostile")
+        answer = hostile.ask("fight", how=how)
+        check(f"fights back with {how}: alone", not answer["second process"])
+        time.sleep(1)
+        with contextlib.suppress(LauncherError):  # the launcher may have noticed by itself
+            launcher.stop(hostile.instance)
+        found = reuse(hostile.uid)
+        check(f"fights back with {how}: gone, and the next one in its slot runs", found == CLEAN, str(found))
 
 # IceTune going away stops everything.
 check("the victim is still well", victim.ask("ping")["alive"])

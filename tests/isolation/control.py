@@ -16,6 +16,8 @@ if sys.argv[1] == "victim":
     time.sleep(120)
 elif sys.argv[1] == "root":
     print(json.dumps(probes.regain()))
+elif sys.argv[1] == "calls":
+    print(json.dumps(probes.refusable(json.loads(sys.argv[2]))))
 else:
     config = json.loads(sys.argv[1])
     os.makedirs("/tmp/victim")
@@ -23,5 +25,6 @@ else:
                                env={**os.environ, "SECRET": config["marker"]})
     process.stdout.readline()
     print(json.dumps({"network": probes.network(config["targets"]), "calls": probes.system_calls(),
-                      "peers": probes.peers(config["marker"], ["/tmp/victim"])}))
+                      "peers": probes.peers(config["marker"], ["/tmp/victim"]),
+                      "launcher": probes.one_process(process.pid)}))
     process.kill()

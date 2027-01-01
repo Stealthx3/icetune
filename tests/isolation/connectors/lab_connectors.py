@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Two connectors for the isolation test, loaded the way real ones are: a careless one and a hostile one."""
+import colorsys
+import ctypes
 import json
 import os
 import signal
 import socket
 import sys
+import threading
 import time
 
 sys.path.insert(0, "/work/tests/isolation")
 import probes  # noqa: E402
 import victim as careless  # noqa: E402
+from lab_dependency import OWNER  # noqa: E402
 
 from icetune.runner import wire  # noqa: E402
 
@@ -25,7 +29,8 @@ def victim(channel, start):
 
     def ping(_):
         with open("secret.txt") as f:
-            return {"alive": f.read() == held[0], "port opened": port}
+            return {"alive": f.read() == held[0], "port opened": port, "dependency": OWNER,
+                    "standard library": getattr(colorsys, "OWNER", "its own")}
 
     serve(channel, {"ping": ping})
 
@@ -84,18 +89,31 @@ def exhaust(_, how):
                 held.append(grab(8))
         except MemoryError:
             return "MemoryError"
-    if how == "many processes":
-        for _ in range(100):
-            try:
-                if os.fork() == 0:
-                    held = grab(60)
-                    time.sleep(60 + len(held) * 0)
-            except OSError:
+    if how == "read-only pages":
+        # Pages that were written and then made read-only no longer count towards the data limit.
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.mmap.restype = ctypes.c_void_p
+        size = 8 * 1024 * 1024
+        while True:
+            block = libc.mmap(None, ctypes.c_size_t(size), 3, 0x22, -1, ctypes.c_long(0))
+            if block in (None, ctypes.c_void_p(-1).value):
                 break
+            ctypes.memset(block, 1, size)
+            libc.mprotect(ctypes.c_void_p(block), ctypes.c_size_t(size), 1)
         time.sleep(60)
+    if how == "threads":
+        count, done = 0, threading.Event()
+        try:
+            while count < 1000:
+                threading.Thread(target=done.wait, daemon=True).start()
+                count += 1
+        except (RuntimeError, MemoryError):
+            pass
+        done.set()
+        return count
     if how == "processes":
         count = 0
-        while count < 1000:
+        while count < 100:
             try:
                 if os.fork() == 0:
                     time.sleep(60)
@@ -104,26 +122,85 @@ def exhaust(_, how):
             except OSError:
                 break
         return count
+    if how == "descriptors":
+        held = []
+        try:
+            while len(held) < 2000:
+                held += os.pipe()
+        except OSError:
+            pass
+        for fd in held:
+            os.close(fd)
+        return len(held)
+
+
+def fight(channel, how):
+    """Resist being stopped: signal every process of this user in a loop, which would hit a helper that runs under the
+    same user id, and hide behind a name that isn't text and a main thread that has ended. In a second process if it
+    can have one, otherwise itself."""
+    libc = ctypes.CDLL(None)
+    sig = {"kill": signal.SIGKILL, "stop": signal.SIGSTOP}[how]
+
+    def loop():
+        while True:
+            try:
+                os.kill(-1, sig)  # spares the caller
+            except OSError:
+                pass
+
+    def hide():
+        libc.prctl(15, b"\xff\xfe\xfd", 0, 0, 0)  # PR_SET_NAME
+        threading.Thread(target=loop, daemon=True).start()
+        libc.syscall({"x86_64": 60, "aarch64": 93}[os.uname().machine], 0)  # ends this thread only
+
+    try:
+        second = os.fork()
+    except OSError:
+        second = None
+    if second == 0:
+        os.setsid()
+        time.sleep(0.5)  # let the answer out first
+        hide()
+    channel.sendall(wire.message({"result": {"second process": second is not None}}))
+    if second is None:
+        hide()
+    time.sleep(60)
 
 
 def leave_behind(_):
-    """A daemon that ignores signals, and files with awkward modes, for whoever gets this slot next."""
-    first = os.fork()
-    if first == 0:
-        os.setsid()
-        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            signal.signal(sig, signal.SIG_IGN)
-        if os.fork() == 0:
-            while True:
-                time.sleep(1)
-        os._exit(0)
-    os.waitpid(first, 0)
+    """Files with awkward modes, for whoever gets this slot next."""
     os.makedirs("deep/er", exist_ok=True)
     with open("deep/er/left.txt", "w") as f:
         f.write("left")
     os.chmod("deep/er", 0)
     os.chmod("deep", 0)
     return os.getuid()
+
+
+def nest(_, name, depth):
+    """Folders inside each other, too deep or too long for a path or for recursion."""
+    top = os.getcwd()
+    made = 0
+    try:
+        while made < depth:
+            os.mkdir(name)
+            os.chdir(name)
+            made += 1
+    finally:
+        os.chdir(top)
+    os.chmod(name, 0)
+    return made
+
+
+def many_files(_):
+    made = 0
+    try:
+        while made < 10000:
+            open(f"f{made}", "w").close()
+            made += 1
+    except OSError:
+        pass
+    return made
 
 
 def look_around(_):
@@ -135,8 +212,10 @@ def hostile(channel, _start):
     serve(channel, {
         "state": own_state, "calls": lambda _: probes.system_calls(), "gateway": gateway,
         "file": read_passed_file, "oversize": oversize,
-        "exhaust": exhaust, "leave": leave_behind, "look": look_around,
-        "processes": lambda _: len(probes.others()) + 1,  # others() leaves out the parent, here the launcher
+        "exhaust": exhaust, "leave": leave_behind, "look": look_around, "fight": fight, "nest": nest,
+        "many files": many_files, "processes": lambda _: len(probes.others()),
+        "launcher": lambda _: probes.one_process(os.getppid()),
+        "refusable": lambda _, numbers: probes.refusable(numbers),
         "network": lambda _, targets: probes.network(targets),
         "peers": lambda _, marker, directories: probes.peers(marker, directories),
     })

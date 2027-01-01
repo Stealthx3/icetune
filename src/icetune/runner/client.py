@@ -2,6 +2,7 @@
 """IceTune's side of the launcher's control socket (blocking; the async supervisor comes with the runtime)."""
 import collections
 import json
+import os
 import socket
 
 from icetune.runner.launcher import CONTROL, PROTOCOL
@@ -38,13 +39,18 @@ class LauncherClient:
             if "event" in answer:
                 self.events.append(answer)
                 continue
+            if answer["id"] != self.number:  # the late answer to a call that timed out
+                for fd in fds:
+                    os.close(fd)
+                continue
             if not answer["ok"]:
                 raise LauncherError(answer["error"])
             return answer, fds
 
-    def start(self, instance, entry, memory_mb=128):
-        """Start a connector; returns its user id and IceTune's end of its private channel."""
-        answer, fds = self.call("start", instance=instance, entry=entry, memory_mb=memory_mb)
+    def start(self, instance, entry, memory_mb=128, path=None):
+        """Start a connector from its package's directory (None: it comes with IceTune). Returns its user id and
+        IceTune's end of its private channel."""
+        answer, fds = self.call("start", instance=instance, entry=entry, memory_mb=memory_mb, path=path)
         return answer["uid"], socket.socket(fileno=fds[0])
 
     def stop(self, instance):

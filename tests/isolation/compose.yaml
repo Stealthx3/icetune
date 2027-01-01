@@ -22,7 +22,7 @@ services:
     environment:
       <<: *env
       ICETUNE_USER: "10001:10001"
-      ICETUNE_CONNECTOR_PATHS: /work/src:/work/tests/isolation/connectors
+      ICETUNE_CONNECTOR_PATHS: /work/src:/work/tests/isolation/hostile_package:/work/tests/isolation/connectors
     tmpfs: ["/scratch:size=64m,nosuid,nodev,noexec"]
     volumes: ["../..:/work:ro", "control:/run/icetune"]
     mem_limit: 512m
