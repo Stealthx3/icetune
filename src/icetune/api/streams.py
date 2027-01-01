@@ -29,6 +29,7 @@ MAX_STREAMS = 1000  # addresses for each client; the one unused for longest goes
 FIRST_BYTE = 25
 CHUNK = 256 * 1024
 CHECK = 1  # seconds between two looks at whether an open response may go on
+clock = time.monotonic
 ID = re.compile(r"[A-Za-z0-9_-]{22,64}")
 RANGE = re.compile(r"bytes=([0-9]{0,18})-([0-9]{0,18})")
 MEDIA = {"flac": "audio/flac", "ogg": "audio/ogg", "mp4": "audio/mp4", "m4a": "audio/mp4", "mpeg": "audio/mpeg",
@@ -68,7 +69,7 @@ class Streams:
         self.config, self.supervisor, self.entries = config, supervisor, {}
 
     def add(self, client: str, instance, key: str, stream: sdk.Stream) -> dict:
-        now = time.monotonic()
+        now = clock()
         live = stream.live or isinstance(stream.source, sdk.Held)
         idle = IDLE if live else None if stream.duration is None else max(IDLE, stream.duration)
         self.entries = {id: e for id, e in self.entries.items() if e.ends() > now}
@@ -87,7 +88,7 @@ class Streams:
 
     def allowed(self, entry: Entry) -> bool:
         client = self.config.client(entry.client)
-        return bool(entry.ends() > time.monotonic() and client and "stream" in client.scopes
+        return bool(entry.ends() > clock() and client and "stream" in client.scopes
                     and self.supervisor.instances.get(entry.instance.name) is entry.instance)
 
     async def open(self, request: web.Request) -> web.StreamResponse:
@@ -108,7 +109,7 @@ class Streams:
             return await serve(request, entry)
         finally:
             entry.open -= 1
-            entry.used = time.monotonic()
+            entry.used = clock()
 
     def _headers(self, entry):
         return {"Content-Type": media_type(entry.stream.format), "Referrer-Policy": "no-referrer",
@@ -118,7 +119,10 @@ class Streams:
     async def _send(self, request, entry, response, pieces):
         """Send audio until it ends, the listener leaves or the address ends. A response that isn't complete is cut off,
         so that a player can tell."""
-        await response.prepare(request)
+        try:
+            await response.prepare(request)
+        except ConnectionError:
+            return response  # the listener left before the audio came
         transport = request.transport
 
         async def watch():

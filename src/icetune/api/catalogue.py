@@ -16,6 +16,7 @@ EACH = 10  # seconds for each of several instances
 ONLY = 20  # for an item's only source
 CURSOR_LIFE = 3600
 CURSORS = 200  # kept for each client; the oldest goes first
+clock = time.monotonic
 
 
 def compact(data) -> dict:
@@ -46,7 +47,7 @@ class Cursors:
     def add(self, client: str, query: tuple, parts: list[Part]) -> str:
         mine = self.of_client.setdefault(client, OrderedDict())
         cursor = secrets.token_urlsafe(24)
-        mine[cursor] = (time.monotonic() + CURSOR_LIFE, query, parts)
+        mine[cursor] = (clock() + CURSOR_LIFE, query, parts)
         if len(mine) > CURSORS:
             mine.popitem(last=False)
         return cursor
@@ -55,7 +56,7 @@ class Cursors:
         expires, made_for, parts = self.of_client.get(client, {}).get(cursor, (0, None, None))
         if parts is None and any(cursor in theirs for theirs in self.of_client.values()):
             raise Problem("cursor-invalid")
-        if expires <= time.monotonic():
+        if expires <= clock():
             raise Problem("cursor-expired", "start the listing again")
         if made_for != query:
             raise Problem("cursor-invalid", "made for another query")

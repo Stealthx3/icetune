@@ -403,7 +403,7 @@ def test_cursors(lab, monkeypatch):
         assert await it.problem(f"{path}&cursor={cursor}", token=other) == "cursor-invalid"
         assert await it.problem(f"{path}&cursor=unknown") == "cursor-expired"
         now = time.monotonic()
-        monkeypatch.setattr(catalogue.time, "monotonic", lambda: now + 3601)
+        monkeypatch.setattr(catalogue, "clock", lambda: now + 3601)
         assert await it.problem(f"{path}&cursor={cursor}") == "cursor-expired"
 
     lab(test)
@@ -600,7 +600,7 @@ def test_when_a_stream_address_ends(lab, monkeypatch):
     async def test(it):
         _, stream = await file_stream(it)
         url, now, moved = stream["url"], time.monotonic(), [0]
-        monkeypatch.setattr(streams.time, "monotonic", lambda: now + moved[0])
+        monkeypatch.setattr(streams, "clock", lambda: now + moved[0])
         for moved[0] in (1700, 3400, 5100):  # used again and again within its idle time
             assert (await it.ask(url, token=""))[0] == 200
         moved[0] += 1700
