@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# IceTune client API v1: revision 5 (1 Jan 2027). Why it is cut this way: docs/proposals/client-api-v1.md
+# IceTune client API v1: revision 6 (1 Jan 2027). Why it is cut this way: docs/proposals/client-api-v1.md
 openapi: 3.1.1
 info:
   title: IceTune client API
-  version: 1.0.0-draft.5
+  version: 1.0.0-draft.6
   summary: "One API for every IceTune client: search, browse, resolve, metadata, segments, imports, downloads and recordings."
   description: |
     Every client (IceTune-Jellyfin first) gets its own token from the administrator and sends it as
@@ -21,6 +21,8 @@ info:
       with empty `sources`; a 404 or 403 is never a reason to delete anything.
     - Branch on a problem's `type`, never on its `title` or `detail`.
     - A page may hold fewer items than `limit`, even none. Only `next: null` is the end of a list.
+    - A list that was `partial` on any of its pages isn't complete. Never remove anything because such a list doesn't
+      have it. Once a page is `partial`, every later page of that list is, too.
     - An empty page and a failure never look alike: when no connector instance could answer, the request fails with
       502 `source-failed` (or 429 `rate-limited`) instead of returning an empty list.
     - IceTune begins every answer within 25 seconds, however many connector instances it has to ask, so wait 30. That
@@ -171,6 +173,8 @@ paths:
             type: string
             minLength: 1
             maxLength: 200
+            pattern: '\S'
+          description: What to look for. Only spaces are refused like an empty text.
         - name: kind
           in: query
           description: Item kinds to return; all when left out. A kind this version doesn't know matches nothing.
@@ -1325,7 +1329,9 @@ components:
           description: The name the administrator gave this instance; the connector's own name by default
         version:
           type: string
-          description: The connector's version
+          description: >-
+            The connector's version; empty when this IceTune doesn't have the connector any more. Such an instance is
+            failed and has no capabilities or content until it has.
         capabilities:
           type: array
           items:
@@ -1424,8 +1430,13 @@ components:
             so a page with a cursor can be short or empty.
         partial:
           type: boolean
-          description: True when some connector instances failed or timed out; errors says which
+          description: >-
+            True when something is missing from the list up to this page: a connector instance failed or timed out, or
+            IceTune refused every entry on one of its pages. It stays true on every later page of the list.
         errors:
+          description: >-
+            The instances that partial is about, on this page or an earlier one of the list, each with its latest
+            problem
           type: array
           items:
             type: object

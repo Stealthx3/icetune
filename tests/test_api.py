@@ -11,7 +11,7 @@ import time
 
 import contract
 import pytest
-from aiohttp import ClientError, ClientSession, web
+from aiohttp import ClientError, ClientSession
 from aiohttp.test_utils import TestClient, TestServer
 from test_runtime import FakeLauncher, until
 
@@ -98,7 +98,7 @@ class Launcher(FakeLauncher):
 
 class Http(TestServer):
     async def _make_runner(self, **kwargs):
-        return getattr(server, "Runner", web.AppRunner)(self.app, **kwargs)
+        return server.Runner(self.app, **kwargs)
 
 
 class Lab:
@@ -826,7 +826,7 @@ def test_at_most_four_responses_for_one_address(lab):
 
 
 def test_a_client_s_open_responses_have_a_total(lab, monkeypatch):
-    monkeypatch.setattr(streams, "MAX_OPEN_CLIENT", 6, raising=False)
+    monkeypatch.setattr(streams, "MAX_OPEN_CLIENT", 6)
 
     async def test(it):
         shelf = await it.shelf("one", "a")
@@ -884,6 +884,12 @@ def test_requests_that_are_not_http(lab, caplog):
             assert b" 400 " in head.split(b"\r\n")[0] and b"application/problem+json" in head and b"nosniff" in head
             assert json.loads(body)["type"] == "urn:icetune:problem:invalid-request"
             assert it.token.encode() not in body
+        known, = it.register.remember("one", [("k", {}, None)])
+        head, body = await raw(it, (
+            f"POST /api/v1/items/{known.id}/resolve HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {it.token}\r\n"
+            f"Transfer-Encoding: chunked\r\n\r\n{it.token}\r\n").encode())
+        assert b" 400 " in head.split(b"\r\n")[0] and b"application/problem+json" in head
+        assert it.token.encode() not in body
         for path in ("/health", "/none"):
             head, body = await raw(it, f"GET {path} HTTP/1.1\r\nHost: a\r\nExpect: {it.token}\r\n\r\n".encode())
             assert b" 400 " in head.split(b"\r\n")[0] and b"application/problem+json" in head

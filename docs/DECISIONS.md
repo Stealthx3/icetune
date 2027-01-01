@@ -89,3 +89,11 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
 - **2027-01-01** · decision · session (owner may veto) · `python -m icetune client` and `instance` manage clients and
   connector instances until the admin panel does; secret settings are refused there — _why:_ the API needs a first token,
   and a command line ends up in the shell's history
+- **2027-01-01** · decision · coordinating session (owner may veto) · A list stays `partial` to its end once an instance
+  failed or all entries of one of its pages were refused, and an app must not remove anything because of such a list
+  (client API revision 6) — _why:_ an app that syncs would take the gap for a removal
+- **2027-01-01** · decision · session (owner may veto) · An instance that can't start stays in every list as failed —
+  _why:_ an update that drops a connector would otherwise look as if everything it had were gone
+- **2027-01-01** · decision · session (owner may veto) · Both database files carry a version, and IceTune refuses a newer
+  one; a client has at most 32 open audio responses; an idle connection ends after 75 seconds — _why:_ the review of
+  icetune#12; an older IceTune could damage a newer file, and one client could hold up the others

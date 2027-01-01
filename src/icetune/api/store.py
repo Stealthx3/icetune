@@ -13,11 +13,28 @@ from pathlib import Path
 SCOPES = ("catalogue", "stream", "download", "record", "import")
 
 
+VERSION = 1  # of both files' tables; raise it with every change that an older IceTune couldn't work with
+
+
+class NewerFile(Exception):
+    """A newer IceTune wrote this file, and this one could damage it."""
+
+
 def connect(path: Path, schema: str) -> sqlite3.Connection:
     db = sqlite3.connect(path, timeout=5, autocommit=True)
-    db.execute("PRAGMA journal_mode = WAL")
-    db.execute("PRAGMA synchronous = FULL")
-    db.executescript(schema)
+    try:
+        version, = db.execute("PRAGMA user_version").fetchone()
+        if version > VERSION:
+            raise NewerFile(f"{path.name} was written by a newer version of IceTune. Use that version, or restore a "
+                            "backup from before it")
+        db.execute("PRAGMA journal_mode = WAL")
+        db.execute("PRAGMA synchronous = FULL")
+        db.executescript(schema)
+        if version < VERSION:
+            db.execute(f"PRAGMA user_version = {VERSION}")
+    except BaseException:
+        db.close()
+        raise
     return db
 
 

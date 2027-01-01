@@ -46,6 +46,11 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       connector's headers may go over `http` to the host of an `https` setting
 - [ ] Admin M3U, PLS and XSPF playlists as the first real source. Before it: treat a password inside a `url` setting as
       a secret
+- [ ] Before audio is served to several people: read and write the databases outside the event loop, so that a slow disk
+      or a lock doesn't stall the sound
+- [ ] Request limits for each client, with artwork and searches at once (an image request holds up to 10 MB, and 32 slow
+      searches fill a connector), and a limit on the register's size
+- [ ] An instance id that is used again for another connector must not make old item ids point to that one
 - [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media
       player; a failing source falls back to the next
 
