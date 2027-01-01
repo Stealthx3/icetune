@@ -101,7 +101,8 @@ Milestones fill it in:
    - **No way round:** the job counts from the first audio byte it sends, and stays counted when the client cancels,
      never confirms or lets it expire, however much of the file it took. Otherwise a client could take all but the
      last byte, cancel and repeat. A job counts once, however many requests fetch its file, so resuming costs nothing.
-   - **Released** only when the job ends without having sent any audio, or when the source failed.
+   - **Released** only when the job ends without having sent any audio, or when the source failed. A timeout
+     caused by the client's own slow reading isn't a source failure.
    - An unconfirmed job expires 24 hours* after it becomes ready. Recordings follow the same rules where a source's
      cap covers them.
 9. **Recordings separate stop from cancel.** `POST …/stop` ends the recording and keeps what was recorded, so the file

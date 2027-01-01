@@ -116,7 +116,7 @@ class Instance:
 
     async def _why(self, launcher):
         reasons = {"memory": f"it used more than its {self.manifest.memory_mb} MB of memory", "exited": "it crashed",
-                   "stopped": "it was stopped"}
+                   "oom-score": "it tried to be spared when memory runs out", "stopped": "it was stopped"}
         try:
             async with asyncio.timeout(5):
                 reason = await asyncio.shield(launcher.ended(self.name))

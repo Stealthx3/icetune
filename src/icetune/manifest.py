@@ -24,16 +24,21 @@ RESERVED = BUILT_IN | {"icetune"}
 SCHEMA = Path(__file__).resolve().parents[2] / "schema" / "connector-manifest.v0.schema.json"
 MAX_BYTES = 64 * 1024
 MAX_DEPTH = 16
+MAX_ENTRIES = 200  # in one list or mapping
+MAX_PROBLEMS, MAX_PROBLEM = 20, 300
 DIRECTION_MARKS = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
 DEFAULT_PORTS = {"https": 443, "wss": 443, "http": 80, "ws": 80}
 
 
 class ManifestError(Exception):
-    """The manifest is refused; `problems` lists every reason found, each starting with the field it is about."""
+    """The manifest is refused; `problems` lists the reasons found, each starting with the field it is about. They
+    may quote the manifest, so show them as plain text."""
 
     def __init__(self, *problems: str):
-        super().__init__("; ".join(problems))
-        self.problems = problems
+        self.problems = [p if len(p) <= MAX_PROBLEM else p[: MAX_PROBLEM - 1] + "…" for p in problems[:MAX_PROBLEMS]]
+        if len(problems) > MAX_PROBLEMS:
+            self.problems.append(f"and {len(problems) - MAX_PROBLEMS} more")
+        super().__init__("; ".join(self.problems))
 
 
 @dataclass(frozen=True)
@@ -78,11 +83,13 @@ def load(text: bytes, *, built_in: bool = False) -> Manifest:
 
 
 def check(data, *, built_in: bool = False) -> Manifest:
+    """Check a manifest that is already parsed. Only for data from `parse_yaml` or from IceTune's own code: control
+    characters, duplicate keys and the limits on size are refused while parsing, not here."""
     if not isinstance(data, dict):
         raise ManifestError("a manifest must be a mapping")
     check_versions(data)
     validator = schema()
-    problems = [f"{where(e.absolute_path)}{e.message}"[:300] for e in validator.iter_errors(data)]
+    problems = [f"{where(e.absolute_path)}{e.message}" for e in validator.iter_errors(data)]
     if problems:
         raise ManifestError(*sorted(problems))
     problems = list(beyond_the_schema(data, built_in))
@@ -110,6 +117,9 @@ def check_versions(data: dict) -> None:
 
 KINDS = {"str", "int", "float", "bool", "null", "seq", "map"}
 TAG = "tag:yaml.org,2002:"
+# PyYAML ends a line at these. YAML 1.2 and most editors don't (or, for a lone carriage return, show it differently), so
+# what follows would look like part of a comment.
+HIDDEN_BREAKS = re.compile("[\u0085\u2028\u2029]|\r(?!\n)")
 
 
 def parse_yaml(text: bytes):
@@ -118,7 +128,11 @@ def parse_yaml(text: bytes):
     if len(text) > MAX_BYTES:
         raise ManifestError(f"the file is larger than {MAX_BYTES // 1024} KiB")
     try:
-        events = yaml.parse(text.decode("utf-8"), Loader=yaml.SafeLoader)
+        decoded = text.decode("utf-8")
+        if hidden := HIDDEN_BREAKS.search(decoded):
+            line = decoded.count("\n", 0, hidden.start()) + 1
+            raise ManifestError(f"line {line}: U+{ord(hidden[0]):04X} is not allowed; it can hide a line in a comment")
+        events = yaml.parse(decoded, Loader=yaml.SafeLoader)
         documents = []
         for event in events:
             if isinstance(event, yaml.DocumentStartEvent):
@@ -131,6 +145,8 @@ def parse_yaml(text: bytes):
         mark = getattr(err, "problem_mark", None)
         at = f" in line {mark.line + 1}" if mark else ""
         raise ManifestError(f"not valid YAML{at}: {getattr(err, 'problem', None) or 'unreadable character'}") from None
+    except (ValueError, OverflowError):  # PyYAML passes some through, such as for "\\U00110000"
+        raise ManifestError("not valid YAML: a character or number out of range") from None
     return documents[0] if documents else None
 
 
@@ -149,8 +165,10 @@ def node(event, events, depth):
         items = []
         while not isinstance(event := next(events), yaml.SequenceEndEvent):
             items.append(node(event, events, depth + 1))
+            if len(items) > MAX_ENTRIES:
+                raise ManifestError(f"{at}a list with more than {MAX_ENTRIES} entries")
         return items
-    mapping = {}
+    mapping, began = {}, at
     while not isinstance(event := next(events), yaml.MappingEndEvent):
         at = f"line {event.start_mark.line + 1}: "
         key = node(event, events, depth + 1)
@@ -161,6 +179,8 @@ def node(event, events, depth):
         if key in mapping:
             raise ManifestError(f"{at}duplicate key {key!r}")
         mapping[key] = node(next(events), events, depth + 1)
+        if len(mapping) > MAX_ENTRIES:
+            raise ManifestError(f"{began}a mapping with more than {MAX_ENTRIES} entries")
     return mapping
 
 

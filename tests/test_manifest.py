@@ -155,6 +155,14 @@ def test_values_follow_yaml_1_2(text, value):
     ("a: " + "[" * 50 + "]" * 50, "nested too deeply"),
     ("# " + "x" * 70000, "larger than 64 KiB"),
     (b"a: \xff\n", "not UTF-8"),
+    ('a: "\\U00110000"\n', "out of range"),
+    ("%YAML 1." + "1" * 5000 + "\n---\na: 1\n", "out of range"),
+    ("a: 1\n# only a comment\u2028hosts: []\n", "line 2: U+2028"),
+    ("# only a comment\u2029hosts: []\n", "U+2029"),
+    ("# only a comment\u0085hosts: []\n", "U+0085"),
+    ("# only a comment\rhosts: []\n", "U+000D"),
+    ("a: [" + "1, " * 201 + "]\n", "a list with more than 200 entries"),
+    ("a: {" + ", ".join(f"k{n}: 1" for n in range(201)) + "}\n", "a mapping with more than 200 entries"),
     ("", "must be a mapping"),
     ("- a\n", "must be a mapping"),
 ])
@@ -202,6 +210,24 @@ def test_refused_beyond_the_schema(text, reason):
 ])
 def test_control_the_right_forms_load(text):
     m.load(text.encode())
+
+
+def test_control_limits_and_line_ends_that_pass():
+    assert len(m.parse_yaml(("a: [" + "1, " * 200 + "]\r\n").encode())["a"]) == 200
+
+
+def test_messages_stay_short():
+    hosts = ", ".join(f"{{host: {n}{'<b>' * 90}}}" for n in range(200))
+    with pytest.raises(m.ManifestError) as caught:
+        m.load(changed(hosts=f"[{hosts}]").encode())
+    assert len(caught.value.problems) == 21 and caught.value.problems[-1].startswith("and ")
+    assert all(len(p) <= 300 for p in caught.value.problems) and len(str(caught.value)) < 7000
+
+
+def test_amounts_have_a_maximum():
+    cap = "{caps: [{what: streams, amount: %s, period: day}]}"
+    assert m.load(changed(limits=cap % "1e12").encode())
+    assert "amount" in refusal(changed(limits=cap % "1e300"))
 
 
 def test_every_problem_is_listed():
