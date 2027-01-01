@@ -58,7 +58,8 @@ none. The ways without them are in [RUNNER.md](RUNNER.md#alternatives).
 **If the host doesn't allow this, no connector runs.** The runner checks its container before it changes anything: not
 the host's processes or shared memory (`pid: host`, `ipc: host`), user, rights, `no-new-privileges`, system-call filter,
 read-only root, no network, scratch folder, no other writable place. If one is wrong, it ends and names it in its log
-(`wrong setting: ...`). `/health` then says `failed` with 503, and lists answer 502. There is no switch to run connectors without protection.
+(`wrong setting: ...`). `/health` then says `failed` with 503, and lists answer 502. There is no switch to run
+connectors without protection.
 
 **What isn't checked,** so leave it as `compose.yaml` has it:
 

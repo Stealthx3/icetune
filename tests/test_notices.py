@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 
-
 def script(name):
     spec = importlib.util.spec_from_file_location(name, Path(__file__).parents[1] / f"scripts/{name}.py")
     module = importlib.util.module_from_spec(spec)

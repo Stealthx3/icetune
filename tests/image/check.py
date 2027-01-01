@@ -163,7 +163,7 @@ print(json.dumps([dict(l.split(":\\t", 1) for l in p.read_text().splitlines() if
 
 
 def refusing(token):
-    """The runner never runs connectors in a container that is more open than it should be, and changes nothing there."""
+    """The runner never runs connectors in a container more open than it should be, and changes nothing there."""
     def shared():
         return {path: oct(os.stat(path).st_mode) for path in ("/dev/shm", "/dev/mqueue", "/dev/pts", "/dev/ptmx")
                 if os.path.exists(path)}
