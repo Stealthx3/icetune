@@ -39,6 +39,7 @@ from icetune.runtime.gateway import Gateway, Own
 from icetune.runtime.supervisor import Supervisor, built_in
 
 logger = logging.getLogger("icetune")
+ENOUGH = 7  # seconds from the signal to the end for what is under way. Docker kills after 10
 RETRY = 10  # seconds until a data folder that can't be used is looked at again
 
 
@@ -95,6 +96,7 @@ async def serve(data: Path, extensions: Path, address: str | None, port: int, co
     if not (opened := await open_data(data, stop)):
         return
     config, register = opened
+    until = 0
     try:
         own = Own.of(env)
         if warning := own.warning():
@@ -105,20 +107,23 @@ async def serve(data: Path, extensions: Path, address: str | None, port: int, co
                 keeping = asyncio.create_task(own.keep())
                 stack.push_async_callback(asyncio.gather, keeping, return_exceptions=True)
                 stack.callback(keeping.cancel)
-                port = await listen(stack, Api(config, register, supervisor).app(), address, port)
-                logger.info("serving on port %d", port)
+                panel = None  # made first: it adds its tables, which nobody else may be using by then
                 try:
                     panel = Panel(config, supervisor, Reach.of(env)).app()
-                    admin_port = await listen(stack, panel, address, admin_port)
-                    logger.info("the panel is on port %d", admin_port)
                 except ReachError as err:  # the music goes on without it
                     logger.error("no panel: %s", err)
+                port = await listen(stack, Api(config, register, supervisor).app(), address, port)
+                logger.info("serving on port %d", port)
+                if panel:
+                    admin_port = await listen(stack, panel, address, admin_port)
+                    logger.info("the panel is on port %d", admin_port)
                 if ready:
                     ready.set_result((port, admin_port))
                 await stop.wait()
+                until = time.monotonic() + ENOUGH
     finally:
-        config.close()
-        register.close()
+        config.close(until)
+        register.close(until)
 
 
 def change_clients(config: Config, args):

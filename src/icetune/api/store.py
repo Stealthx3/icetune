@@ -2,16 +2,25 @@
 """What IceTune keeps on its data volume, in two SQLite files. `config.db` holds what the administrator sets.
 `register.db` holds every item id ever given out; it can't be derived again, so nothing that rebuilds data may touch it
 and it belongs in the backup."""
+import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import os
+import queue
 import secrets
 import sqlite3
+import threading
+import time
 from base64 import urlsafe_b64encode
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
 
+logger = logging.getLogger("icetune.data")
+
+CLOSE = 5  # seconds for the running job when IceTune ends
 SCOPES = ("catalogue", "stream", "download", "record", "import")
 
 
@@ -51,7 +60,7 @@ def connect(path: Path, schema: str, upgrades: dict[int, str] | None = None) -> 
 
 
 def _connect(path: Path, schema: str, upgrades: dict[int, str]) -> sqlite3.Connection:
-    db = sqlite3.connect(path, timeout=5, autocommit=True)
+    db = sqlite3.connect(path, timeout=5, autocommit=True, check_same_thread=False)
     try:
         version, = db.execute("PRAGMA user_version").fetchone()
         if version > VERSION:
@@ -80,6 +89,56 @@ def run(db: sqlite3.Connection, script: str):
         db.execute(statement)
 
 
+class Store:
+    """A file, and the one thread that uses it while IceTune serves. A slow disk, or another process that holds the
+    file, then stops only whoever waits for an answer. At the start, and in the terminal's commands, there is nobody
+    to hold up, and the methods are called directly."""
+
+    def __init__(self, db: sqlite3.Connection):
+        self.db = db
+        self.jobs, self.thread, self.closing = queue.SimpleQueue(), None, False
+
+    async def ask(self, job, *args):
+        """job(*args) on the thread. Whoever stops waiting takes back a job that hasn't begun. One that has begun runs
+        to its end, so what belongs together goes into one job."""
+        if not self.thread:
+            # A daemon, because Python would otherwise wait for it at the end, however long the disk takes
+            self.thread = threading.Thread(target=self._work, name="database", daemon=True)
+            self.thread.start()
+        future = Future()
+        self.jobs.put((future, job, args))
+        return await asyncio.wrap_future(future)
+
+    def _work(self):
+        while entry := self.jobs.get():
+            future, job, args = entry
+            if self.closing:
+                future.cancel()
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                result = job(*args)
+            except BaseException as err:
+                future.set_exception(err)
+            else:
+                future.set_result(result)
+
+    def close(self, until: float = 0):
+        """Drop the jobs that haven't begun, and wait for the running one until then, or for CLOSE seconds. After that
+        it is broken off. SQLite undoes what it hadn't finished, now or when the file is opened again."""
+        if self.thread:
+            self.closing = True
+            self.jobs.put(None)
+            self.thread.join(max(0.5, until - time.monotonic()) if until else CLOSE)
+            if self.thread.is_alive():
+                self.db.interrupt()
+                self.thread.join(0.5)
+            if self.thread.is_alive():
+                logger.error("a database is still busy; what it hasn't finished is undone at the next start")
+                return
+        self.db.close()
+
+
 def digest(token: str) -> bytes:
     """Plain SHA-256 is enough: a token is 256 random bits, so there is nothing to guess."""
     return hashlib.sha256(token.encode()).digest()
@@ -100,20 +159,19 @@ class InstanceConfig:
     settings: dict = field(repr=False)  # may hold secrets
 
 
-class Config:
+class Config(Store):
     def __init__(self, folder: Path):
-        self.db = connect(folder / "config.db", """
+        super().__init__(connect(folder / "config.db", """
             CREATE TABLE IF NOT EXISTS clients (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, digest BLOB NOT NULL UNIQUE, scopes TEXT NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS instances (
                 position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, connector TEXT NOT NULL, name TEXT,
                 settings TEXT NOT NULL) STRICT;
-        """)
+        """))
+        self.out, self.tell = set(), []  # clients removed by this process, and whom to tell about one
 
-    def close(self):
-        self.db.close()
-
-    # Clients. Nothing is cached: a client removed by another process is out with its next request.
+    # Clients. Nothing is cached: a client removed by another process is out with its next request. Only an open stream
+    # goes on for a while if the disk doesn't answer.
 
     def add_client(self, name: str, scopes) -> tuple[Client, str]:
         """The new client and its token, which is not kept and can't be shown again."""
@@ -137,6 +195,16 @@ class Config:
 
     def client_of(self, token: str) -> Client | None:
         return next(iter(self._clients("WHERE digest = ?", digest(token))), None)
+
+    def streaming(self) -> set[str]:
+        """The ids of those that may stream."""
+        return {client.id for client in self._clients() if "stream" in client.scopes}
+
+    def shut_out(self, id: str):
+        """What this process does about a client it has removed, without asking the disk. On the event loop."""
+        self.out.add(id)
+        for tell in self.tell:
+            tell(id)
 
     def remove_client(self, id: str) -> bool:
         return self.db.execute("DELETE FROM clients WHERE id = ?", (id,)).rowcount > 0
@@ -214,12 +282,12 @@ class Known:
         return {"duration": None} | item | {"browsable": any(s.item.get("browsable") for s in self.sources)}
 
 
-class Register:
+class Register(Store):
     """`items` has a row for each source's entry; `cluster` is the id of the item it belongs to. `splits` remembers
     which entries left an item."""
 
     def __init__(self, folder: Path):
-        self.db = connect(folder / "register.db", """
+        super().__init__(connect(folder / "register.db", """
             CREATE TABLE IF NOT EXISTS items (
                 id TEXT PRIMARY KEY, instance TEXT NOT NULL, key TEXT NOT NULL, item TEXT NOT NULL,
                 gone INTEGER NOT NULL DEFAULT 0, cluster TEXT NOT NULL DEFAULT '') STRICT;
@@ -228,10 +296,7 @@ class Register:
                 id TEXT NOT NULL, part TEXT NOT NULL, PRIMARY KEY (id, part)) STRICT;
             CREATE TABLE IF NOT EXISTS art (
                 id TEXT PRIMARY KEY, instance TEXT NOT NULL, path TEXT NOT NULL) STRICT;
-        """, {1: "ALTER TABLE items ADD COLUMN cluster TEXT NOT NULL DEFAULT ''; UPDATE items SET cluster = id;"})
-
-    def close(self):
-        self.db.close()
+        """, {1: "ALTER TABLE items ADD COLUMN cluster TEXT NOT NULL DEFAULT ''; UPDATE items SET cluster = id;"}))
 
     def remember(self, instance: str, seen: list[tuple[str, dict, str | None]]) -> list[Known]:
         """The items that a source's entries belong to. Each of `seen` is the source's key, the entry and the path of
@@ -264,9 +329,13 @@ class Register:
         return Known(tuple(Source(*row[:3], json.loads(row[3]), bool(row[4])) for row in rows),
                      tuple(part for part, in parts))
 
-    def mark_gone(self, id: str):
-        """`id` is a source's entry. The item is gone once all of its sources are."""
+    def items(self, ids) -> list[Known | None]:
+        return [self.item(id) for id in ids]
+
+    def mark_gone(self, id: str) -> bool:
+        """`id` is a source's entry. The item is gone once all of its sources are; returns whether it is."""
         self.db.execute("UPDATE items SET gone = 1 WHERE id = ?", (id,))
+        return bool((known := self.item(id)) and known.gone)
 
     # Joining and splitting. Nothing does either by itself yet: see docs/ITEMS.md.
 

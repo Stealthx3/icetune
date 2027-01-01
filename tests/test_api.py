@@ -980,10 +980,11 @@ def test_an_open_response_ends_with_its_right(lab, monkeypatch, way):
             elif way == "life":
                 monkeypatch.setattr(streams, "LIFE", 0)
             else:
-                def broken(_):
+                def broken():
                     raise sqlite3.OperationalError("database is locked")
 
-                monkeypatch.setattr(it.config, "client", broken)
+                monkeypatch.setattr(streams, "OLD", 0.3)
+                monkeypatch.setattr(it.config, "streaming", broken)
             with pytest.raises(ClientError):
                 async with asyncio.timeout(5):
                     await response.content.read()

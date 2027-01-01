@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The panel's addresses. Only its own page uses them; they aren't part of the client API and can change at any time."""
 import asyncio
-import contextlib
 import json
 import logging
 import sqlite3
@@ -34,6 +33,7 @@ HEADERS = {
 HTTPS_HEADERS = {"Cross-Origin-Opener-Policy": "same-origin"}  # over HTTP browsers ignore it, and say so
 clock = time.monotonic
 KEY = "X-IceTune-Key"
+FINISH = 2  # seconds for changes that are under way when IceTune ends
 SECURE = web.RequestKey("secure", bool)  # whether the browser used HTTPS
 
 
@@ -91,6 +91,7 @@ class Panel:
         self.connectors = built_in()
         self.changing = asyncio.Lock()  # one change to the instances at a time
         self.wrong = []  # when wrong codes were entered
+        self.tasks = set()
 
     def app(self) -> web.Application:
         app = web.Application(middlewares=[self.guard], client_max_size=MAX_BODY)
@@ -110,7 +111,20 @@ class Panel:
             ("DELETE", "/api/instances/{id}", self.remove_instance),
         ):
             add(method, path, self.signed_in(handler))
+        app.on_cleanup.append(self.finish)
         return app
+
+    async def whole(self, change):
+        """A change to the instances is in the database and in what runs. It goes on to its end even if nobody waits
+        for the answer any more."""
+        task = asyncio.create_task(change)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return await asyncio.shield(task)
+
+    async def finish(self, _app):
+        if self.tasks:
+            await asyncio.wait(self.tasks, timeout=FINISH)
 
     # Who may ask
 
@@ -148,32 +162,26 @@ class Panel:
         return "__Host-icetune_admin" if request[SECURE] else "icetune_admin"
 
     def signed_in(self, handler):
-        """`handler(request, session)` for signed-in browsers."""
+        """`handler(request)` for signed-in browsers. What it reads or changes, it does through `as_session`."""
         async def check(request):
-            return await handler(request, self.session(request))
+            await self.as_session(request, lambda _: None)
+            return await handler(request)
 
         return check
 
-    def session(self, request):
-        """Whose request it is. Ask again after every wait: the session may have ended meanwhile, and a request held
-        back on purpose mustn't outlive it."""
-        session = self.admins.session(request.cookies.get(self.cookie(request), ""), request.headers.get(KEY, ""),
-                                      use="poll" not in request.query)
-        if not session:
-            raise Refused(401, "Sign in first.")
-        return session
+    async def as_session(self, request, job):
+        """job(session), in one piece with the look at whether the session is still there: it may have ended since the
+        request began, and one held back on purpose mustn't outlive it. Both run on the database's thread."""
+        cookie, key = request.cookies.get(self.cookie(request), ""), request.headers.get(KEY, "")
+        use = "poll" not in request.query
 
-    async def wish(self, request) -> dict:
-        """The body of a signed-in browser's request."""
-        data = await self.body(request)
-        self.session(request)
-        return data
+        def checked():
+            session = self.admins.session(cookie, key, use=use)
+            if not session:
+                raise Refused(401, "Sign in first.")
+            return job(session)
 
-    @contextlib.asynccontextmanager
-    async def one_change(self, request):
-        async with self.changing:
-            self.session(request)
-            yield
+        return await self.config.ask(checked)
 
     async def body(self, request) -> dict:
         if request.content_type != "application/json":
@@ -200,14 +208,16 @@ class Panel:
         data = await self.body(request)
         code = data.get("code")
         browser = browser_name(request.headers.get("User-Agent", ""))
-        made = self.admins.sign_in(code, browser) if isinstance(code, str) and len(code) <= 100 else None
+        made = None
+        if isinstance(code, str) and len(code) <= 100:
+            made = await self.config.ask(self.admins.sign_in, code, browser)
         if not made:
             now = clock()
             self.wrong = [at for at in self.wrong if now - at < WINDOW]
             if len(self.wrong) >= WRONG_CODES:
                 raise Refused(429, "Too many wrong codes. Only the right one is answered now.")
             self.wrong.append(now)
-            self.admins.note_wrong_code()
+            await self.config.ask(self.admins.note_wrong_code)
             raise Refused(403, "That code is wrong, used or older than 15 minutes.")
         cookie, key = made
         response = web.json_response({"key": key})
@@ -215,26 +225,33 @@ class Panel:
                             secure=request[SECURE], path="/")
         return response
 
-    async def new_code(self, _request, session):
-        return web.json_response({"code": self.admins.new_code(session.id)})
+    async def new_code(self, request):
+        return web.json_response({"code": await self.as_session(request, lambda s: self.admins.new_code(s.id))})
 
-    async def end_session(self, request, session):
+    async def end_session(self, request):
         id = request.match_info["id"]
-        if not self.admins.end(session.id if id == "mine" else id, session.id):
-            raise Refused(404, "This session has ended already.")
+
+        def end(session):
+            if not self.admins.end(session.id if id == "mine" else id, session.id):
+                raise Refused(404, "This session has ended already.")
+            return id in ("mine", session.id)
+
+        mine = await self.as_session(request, end)
         response = web.json_response({})
-        if id in ("mine", session.id):
+        if mine:
             response.del_cookie(self.cookie(request), path="/", secure=request[SECURE], httponly=True,
                                 samesite="Strict")
         return response
 
-    async def end_others(self, _request, session):
-        return web.json_response({"ended": self.admins.end_all(session.id)})
+    async def end_others(self, request):
+        return web.json_response({"ended": await self.as_session(request, lambda s: self.admins.end_all(s.id))})
 
     # What is there
 
-    async def state(self, request, session):
-        kept = {wanted.id: wanted for wanted in self.config.instances()}
+    async def state(self, request):
+        mine, instances, clients, sessions, log = await self.as_session(request, lambda session: (
+            session.id, self.config.instances(), self.config.clients(), self.admins.sessions(), self.admins.log()))
+        kept = {wanted.id: wanted for wanted in instances}
         own, reaching = self.supervisor.gateway.own, self.reaching()
         return web.json_response({
             "version": icetune.__version__,
@@ -243,15 +260,15 @@ class Panel:
             "home": own.home() if reaching else [],
             "runner": "ok" if self.supervisor.launcher else "failed",
             "scopes": SCOPES,
-            "clients": [{"id": c.id, "name": c.name, "scopes": c.scopes} for c in self.config.clients()],
+            "clients": [{"id": c.id, "name": c.name, "scopes": c.scopes} for c in clients],
             "connectors": [{"id": m.id, "name": m.name, "summary": m.data.get("summary", ""), "multiple": m.multiple,
                             "settings": m.data.get("settings", []), "sends": sends(m)}
                            for m in self.connectors.values()],
             "instances": [self.shown(name, self.supervisor.instances.get(name), kept.get(name))
                           for name in dict.fromkeys([*kept, *self.supervisor.instances])],
             "sessions": [{"id": s.id, "browser": s.browser, "method": s.method, "created": s.created, "used": s.used,
-                          "mine": s.id == session.id} for s in self.admins.sessions()],
-            "log": self.admins.log(),
+                          "mine": s.id == mine} for s in sessions],
+            "log": log,
         })
 
     def reaching(self) -> bool:
@@ -282,22 +299,32 @@ class Panel:
 
     # Apps
 
-    async def add_client(self, request, session):
+    async def add_client(self, request):
         """The only answer that ever holds the token."""
-        data = await self.wish(request)
+        data = await self.body(request)
         name, scopes = text(data, "name"), data.get("scopes")
         if not isinstance(scopes, list) or not scopes or not all(s in SCOPES for s in scopes if isinstance(s, str)) \
                 or not all(isinstance(s, str) for s in scopes):
             raise unfit({"scopes": "choose at least one"})
-        client, token = self.config.add_client(name, scopes)
-        self.admins.note(session.id, "added an app", f"{name} ({', '.join(client.scopes)})")
-        return web.json_response({"id": client.id, "token": token})
 
-    async def remove_client(self, request, session):
-        client = self.config.client(request.match_info["id"])
-        if not client or not self.config.remove_client(client.id):
-            raise Refused(404, "This app was removed already.")
-        self.admins.note(session.id, "removed an app", client.name)
+        def add(session):
+            client, token = self.config.add_client(name, scopes)
+            self.admins.note(session.id, "added an app", f"{name} ({', '.join(client.scopes)})")
+            return {"id": client.id, "token": token}
+
+        return web.json_response(await self.as_session(request, add))
+
+    async def remove_client(self, request):
+        id = request.match_info["id"]
+
+        def remove(session):
+            client = self.config.client(id)
+            if not client or not self.config.remove_client(id):
+                raise Refused(404, "This app was removed already.")
+            self.admins.note(session.id, "removed an app", client.name)
+
+        await self.as_session(request, remove)
+        self.config.shut_out(id)
         return web.json_response({})
 
     # Connector instances
@@ -326,14 +353,15 @@ class Panel:
                          "Otherwise somebody with a stolen sign-in could send it elsewhere" for key in again})
         return text(data, "name") if data.get("name") else None, values
 
-    async def add_instance(self, request, session):
-        data = await self.wish(request)
+    async def add_instance(self, request):
+        data = await self.body(request)
         id, manifest = data.get("id"), self.connectors.get(str(data.get("connector")))
         if not isinstance(id, str) or not INSTANCE.fullmatch(id):
             raise unfit({"id": "must be 1 to 64 of a-z, 0-9 and hyphens"})
         if not manifest:
             raise unfit({"connector": "there is no such connector"})
-        async with self.one_change(request):
+
+        def add(session):
             if not manifest.multiple and any(i.connector == manifest.id for i in self.config.instances()):
                 raise Refused(409, f"{manifest.name} can be set up only once.")
             name, values = self.wanted(data, manifest, {})
@@ -343,37 +371,54 @@ class Panel:
                 self.config.add_instance(id, manifest.id, name, values)
             except sqlite3.IntegrityError:
                 raise Refused(409, "That id is taken.", {"id": "is taken"}) from None
-            self.supervisor.add(id, manifest, values).title = name or manifest.name
-        self.admins.note(session.id, "added a connector", f"{id} ({manifest.id})")
+            self.admins.note(session.id, "added a connector", f"{id} ({manifest.id})")
+            return name, values
+
+        async def change():
+            async with self.changing:
+                name, values = await self.as_session(request, add)
+                self.supervisor.add(id, manifest, values).title = name or manifest.name
+
+        await self.whole(change())
         return web.json_response({})
 
-    async def change_instance(self, request, session):
-        data = await self.wish(request)
-        async with self.one_change(request):
-            kept = self.kept(request)
+    async def change_instance(self, request):
+        data, id = await self.body(request), request.match_info["id"]
+
+        def save(session):
+            kept = next((found for found in self.config.instances() if found.id == id), None)
+            if not kept:
+                raise Refused(404, "This connector was removed already.")
             manifest = self.connectors.get(kept.connector)
             if not manifest:
                 raise Refused(409, "This version of IceTune doesn't have its connector.")
             name, values = self.wanted(data, manifest, kept.settings, lambda: self.admins.note_again(
-                session.id, "tried to change an address without its secrets", kept.id))
-            self.config.change_instance(kept.id, name, values)
-            await self.supervisor.replace(kept.id, manifest, values, name or manifest.name)
-        self.admins.note(session.id, "changed a connector", kept.id)
+                session.id, "tried to change an address without its secrets", id))
+            self.config.change_instance(id, name, values)
+            self.admins.note(session.id, "changed a connector", id)
+            return manifest, name, values
+
+        async def change():
+            async with self.changing:
+                manifest, name, values = await self.as_session(request, save)
+                await self.supervisor.replace(id, manifest, values, name or manifest.name)
+
+        await self.whole(change())
         return web.json_response({})
 
-    async def remove_instance(self, request, session):
-        async with self.one_change(request):
-            id = request.match_info["id"]
-            removed = self.config.remove_instance(id)
-            if id in self.supervisor.instances:
-                await self.supervisor.remove(id)
-            elif not removed:
+    async def remove_instance(self, request):
+        id = request.match_info["id"]
+
+        def remove(session):
+            if not self.config.remove_instance(id) and id not in self.supervisor.instances:
                 raise Refused(404, "This connector was removed already.")
-        self.admins.note(session.id, "removed a connector", id)
-        return web.json_response({})
+            self.admins.note(session.id, "removed a connector", id)
 
-    def kept(self, request):
-        for found in self.config.instances():
-            if found.id == request.match_info["id"]:
-                return found
-        raise Refused(404, "This connector was removed already.")
+        async def change():
+            async with self.changing:
+                await self.as_session(request, remove)
+                if id in self.supervisor.instances:
+                    await self.supervisor.remove(id)
+
+        await self.whole(change())
+        return web.json_response({})
