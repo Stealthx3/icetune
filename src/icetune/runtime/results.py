@@ -8,6 +8,7 @@ from icetune.manifest import Manifest
 from icetune.runtime import urls
 
 CODECS = {"flac", "opus", "vorbis", "mp3", "aac", "alac", "pcm", "other"}
+CONTAINER = re.compile(r"[a-z0-9]{1,20}")  # it ends up in a header of the client API
 HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
 # These belong to the connection or to IceTune, not to the connector.
 OWN_HEADERS = {"host", "connection", "content-length", "transfer-encoding", "te", "trailer", "upgrade", "range",
@@ -112,9 +113,10 @@ class Checker:
         lossless = data.get("lossless")
         if lossless is not None and not isinstance(lossless, bool):
             raise ResultError("lossless must be true or false")
+        container = (text(data, "container", 20, None) or "").lower()
         return sdk.Format(
             codec=codec if codec in CODECS else "other",
-            container=text(data, "container", 20, None),
+            container=container if CONTAINER.fullmatch(container) else None,
             bitrate=whole(data, "bitrate", 1, 100_000),
             sample_rate=whole(data, "sample_rate", 1, 10**7),
             bit_depth=whole(data, "bit_depth", 1, 64),

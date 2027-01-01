@@ -395,6 +395,28 @@ def test_remove_while_a_late_start_is_ended_reaches_the_runner(run, monkeypatch)
     run(test)
 
 
+def test_a_second_cancel_during_the_stop_changes_nothing(run):
+    async def test(sup, launcher):
+        instance = await odd(sup)
+        calls, stop = [], sup.launcher.stop
+
+        async def noted(name):
+            calls.append(name)
+            await stop(name)
+
+        sup.launcher.stop = noted
+        sup.launcher.ended = lambda _: asyncio.get_running_loop().create_future()  # as if it didn't end by itself
+        kept = launcher.running["odd"]
+        launcher.end = lambda *_: None
+        instance.task.cancel()
+        await until(lambda: calls)
+        instance.task.cancel()
+        await asyncio.gather(instance.task, return_exceptions=True)
+        await until(lambda: launcher.running.get("odd") is not kept, 2)
+
+    run(test)
+
+
 def test_a_connector_that_hangs_is_started_again(run):
     async def test(sup, _):
         it, other = await odd(sup), await odd(sup, "other")

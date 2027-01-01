@@ -1,0 +1,280 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The client API's addresses: who may call what, what fits, and the answers."""
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import time
+import traceback
+import uuid
+
+from aiohttp import web
+
+import icetune
+from icetune import api, sdk
+from icetune.api.catalogue import Catalogue, compact
+from icetune.api.problems import Problem
+from icetune.api.store import Client, Config, Register
+from icetune.api.streams import Streams
+from icetune.runner.launcher import INSTANCE
+from icetune.runtime.files import FileError
+
+logger = logging.getLogger("icetune.api")
+
+WHOLE = 25  # seconds until an answer has to begin, whatever it waits for
+STARTING = 30  # seconds in which a missing runner isn't a failure yet
+MAX_BODY = 64 * 1024
+MAX_ART = 10 * 1024 * 1024
+TOKEN = re.compile(r"Bearer +(itk_[A-Za-z0-9_-]{43})", re.IGNORECASE)
+ITEM = re.compile(r"[A-Za-z0-9._~-]{1,256}")
+ART = re.compile(r"[A-Za-z0-9_-]{16,128}")
+JOB = re.compile(r"[A-Za-z0-9_-]{1,64}")
+FORMATS = {"original", "flac", "opus", "mp3", "aac"}
+FEATURES = ["search", "browse", "resolve", "metadata", "art"]
+NOT_BUILT = [  # method, path, scope
+    ("GET", "/items/{id}/segments", "catalogue"),
+    ("POST", "/imports", "import"), ("GET", "/imports/{job}", "import"),
+    *((method, f"/{jobs}{path}", scope) for jobs, scope in (("downloads", "download"), ("recordings", "record"))
+      for method, path in (("POST", ""), ("GET", "/{job}"), ("DELETE", "/{job}"), ("GET", "/{job}/file"),
+                           ("POST", "/{job}/confirm"))),
+    ("POST", "/recordings/{job}/stop", "record"),
+]
+
+
+# What a request may hold
+
+
+def parameter(request, name: str) -> str | None:
+    values = request.query.getall(name, [])
+    if len(values) > 1:
+        raise Problem("invalid-request", f"{name}: sent more than once")
+    return values[0] if values else None
+
+
+def fitting(name: str, value, pattern):
+    if value is not None and not (isinstance(value, str) and pattern.fullmatch(value)):
+        raise Problem("invalid-request", f"{name}: doesn't fit")
+    return value
+
+
+def paging(request) -> dict:
+    limit = parameter(request, "limit")
+    if limit is not None and not (re.fullmatch(r"[0-9]{1,3}", limit) and 1 <= int(limit) <= 200):
+        raise Problem("invalid-request", "limit: must be 1 to 200")
+    cursor = parameter(request, "cursor")
+    if cursor is not None and not 1 <= len(cursor) <= 1024:
+        raise Problem("cursor-invalid")
+    return {"limit": int(limit or 50), "cursor": cursor}
+
+
+async def body(request) -> dict:
+    """The JSON object in the body; an empty one without a body."""
+    def once(pairs):
+        if len(dict(pairs)) < len(pairs):
+            raise ValueError
+        return dict(pairs)
+
+    if not (data := await request.read()):
+        return {}
+    try:
+        found = json.loads(data, object_pairs_hook=once)
+    except (ValueError, RecursionError):
+        found = None
+    if not isinstance(found, dict):
+        raise Problem("invalid-request", "the body must be a JSON object that names nothing twice")
+    return found
+
+
+class Api:
+    def __init__(self, config: Config, register: Register, supervisor):
+        self.config, self.register, self.supervisor = config, register, supervisor
+        self.catalogue, self.streams = Catalogue(supervisor, register), Streams(config, supervisor)
+        self.began = time.monotonic()
+
+    def app(self) -> web.Application:
+        app = web.Application(middlewares=[problems], client_max_size=MAX_BODY)
+        app.on_response_prepare.append(common_headers)
+        app.router.add_get("/health", self.health)
+        v1 = "/api/v1"
+        app.router.add_get("/version", self.guarded(self.version, None))
+        app.router.add_get(f"{v1}/me", self.guarded(self.me, None))
+        app.router.add_get(f"{v1}/connectors", self.guarded(self.connectors))
+        app.router.add_get(f"{v1}/search", self.guarded(self.search))
+        app.router.add_get(f"{v1}/browse", self.guarded(self.browse))
+        app.router.add_get(f"{v1}/items/{{id}}", self.guarded(self.item))
+        app.router.add_get(f"{v1}/items/{{id}}/metadata", self.guarded(self.metadata))
+        app.router.add_post(f"{v1}/items/{{id}}/resolve", self.guarded(self.resolve, "stream"))
+        app.router.add_get(f"{v1}/streams/{{stream}}", self.streams.open)
+        app.router.add_get(f"{v1}/art/{{art}}", self.guarded(self.art))
+        for method, path, scope in NOT_BUILT:
+            add = app.router.add_get if method == "GET" else lambda p, h, m=method: app.router.add_route(m, p, h)
+            add(v1 + path, self.guarded(self.not_built, scope))
+        return app
+
+    def client(self, request) -> Client | None:
+        values = request.headers.getall("Authorization", [])
+        match = TOKEN.fullmatch(values[0].strip()) if len(values) == 1 else None
+        return self.config.client_of(match[1]) if match else None
+
+    def guarded(self, handler, scope: str | None = "catalogue"):
+        """`handler(request, client)` for clients with the scope, and with a limit on the whole. Operations without a
+        scope don't concern a user."""
+        async def guard(request):
+            client = self.client(request)
+            if not client:
+                raise Problem("token-invalid")
+            if scope and "X-IceTune-User" in request.headers:
+                raise Problem("user-not-allowed")
+            if scope and scope not in client.scopes:
+                raise Problem("scope-missing", f"it needs {scope}")
+            try:
+                async with asyncio.timeout(WHOLE):
+                    return await handler(request, client)
+            except TimeoutError:
+                raise Problem("source-failed", f"no answer within {WHOLE} seconds") from None
+
+        return guard
+
+    # Service
+
+    async def health(self, request):
+        """An invalid token is treated like none, so that a health check never fails because of its token."""
+        runner = "ok" if self.supervisor.launcher else "failed"
+        if runner == "failed" and time.monotonic() - self.began < STARTING:
+            runner = "starting"
+        checks = {"runner": runner}
+        for name, instance in self.supervisor.instances.items():
+            checks[f"instance:{name}"] = shown_status(instance)
+        fine = all(status in ("ok", "disabled") for status in checks.values())
+        answer = {"status": runner if runner != "ok" else "ok" if fine else "degraded"}
+        if self.client(request):
+            answer["checks"] = checks
+        return web.json_response(answer, status=200 if runner == "ok" else 503)
+
+    async def version(self, _request, _client):
+        return web.json_response({"version": icetune.__version__, "api": api.VERSION, "connector_api": sdk.API,
+                                  "features": FEATURES})
+
+    async def me(self, _request, client):
+        return web.json_response({"id": client.id, "name": client.name, "scopes": list(client.scopes),
+                                  "users": "single"})
+
+    async def not_built(self, request, _client):
+        fitting("id", request.match_info.get("id"), ITEM)
+        fitting("job", request.match_info.get("job"), JOB)
+        raise Problem("not-implemented")
+
+    # Catalogue
+
+    async def connectors(self, _request, _client):
+        return web.json_response({"connectors": [
+            {"instance": name, "connector": it.manifest.id, "name": it.title, "version": it.manifest.version,
+             "capabilities": it.manifest.data["capabilities"], "content": it.manifest.data["content"],
+             "status": shown_status(it)} for name, it in self.supervisor.instances.items()]})
+
+    async def search(self, request, client):
+        q, kinds = parameter(request, "q"), parameter(request, "kind")
+        if not q or len(q) > 200 or not q.strip():
+            raise Problem("invalid-request", "q: must be 1 to 200 characters")
+        instance = fitting("instance", parameter(request, "instance"), INSTANCE)
+        return web.json_response(await self.catalogue.search(
+            client.id, q, kinds.split(",") if kinds else [], instance, **paging(request)))
+
+    async def browse(self, request, client):
+        parent = fitting("parent", parameter(request, "parent"), ITEM)
+        instance = fitting("instance", parameter(request, "instance"), INSTANCE)
+        if parent and instance:
+            raise Problem("invalid-request", "instance: not together with parent")
+        return web.json_response(await self.catalogue.browse(client.id, parent, instance, **paging(request)))
+
+    async def item(self, request, _client):
+        return web.json_response(await self.catalogue.item(fitting("id", request.match_info["id"], ITEM)))
+
+    async def metadata(self, request, _client):
+        return web.json_response(await self.catalogue.metadata(fitting("id", request.match_info["id"], ITEM)))
+
+    async def art(self, request, _client):
+        size = parameter(request, "size")  # checked only: IceTune has one size of each image
+        if size is not None and not (re.fullmatch(r"[0-9]{2,4}", size) and 32 <= int(size) <= 2048):
+            raise Problem("invalid-request", "size: must be 32 to 2048")
+        found = self.register.art(fitting("art", request.match_info["art"], ART))
+        instance = found and self.supervisor.instances.get(found[0])
+        if not instance:
+            raise Problem("not-found")
+        try:
+            with open(instance.folder.open(found[1]), "rb") as file:
+                data = await asyncio.to_thread(file.read, MAX_ART + 1)
+        except (FileError, OSError):
+            raise Problem("source-failed", "the image can't be read", source=instance.name) from None
+        if len(data) > MAX_ART or not (kind := image_type(data)):
+            raise Problem("source-failed", "not an image IceTune serves", source=instance.name)
+        tag = f'"{hashlib.sha256(data).hexdigest()[:32]}"'
+        headers = {"ETag": tag, "Cache-Control": "private, max-age=86400",
+                   "Content-Security-Policy": "default-src 'none'"}
+        asked = [t.strip().removeprefix("W/") for t in request.headers.get("If-None-Match", "").split(",")]
+        if tag in asked or asked == ["*"]:
+            return web.Response(status=304, headers=headers)
+        return web.Response(body=data, content_type=kind, headers=headers)
+
+    # Playback
+
+    async def resolve(self, request, client):
+        id, asked = fitting("id", request.match_info["id"], ITEM), await body(request)
+        fitting("instance", asked.get("instance"), INSTANCE)  # a wish only, and an item has one source until F2
+        format = asked.get("format", "original")
+        if not isinstance(format, str) or format not in FORMATS:
+            raise Problem("invalid-request", "format: doesn't fit")
+        known = self.catalogue.known(id)
+        if format != "original":
+            raise Problem("format-unavailable", "this version serves the original only")
+        instance = self.supervisor.instances.get(known.instance)
+        if instance and "resolve" not in instance.manifest.capabilities:
+            raise Problem("no-source", "its connector can't play")
+        stream = await self.catalogue.ask(known, lambda it: it.resolve(known.key))
+        if isinstance(stream.source, sdk.Url):
+            raise Problem("source-failed", "this version can't fetch from addresses yet", source=known.instance)
+        shown = compact(stream.format)
+        return web.json_response(self.streams.add(client.id, instance, known.key, stream)
+                                 | {"source_format": shown, "format": shown})
+
+
+def shown_status(instance) -> str:
+    return "disabled" if instance.status == "stopped" else instance.status
+
+
+def image_type(data: bytes) -> str | None:
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    return "image/webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else None
+
+
+@web.middleware
+async def problems(request, handler):
+    """Turn everything that goes wrong into the contract's documents."""
+    try:
+        return await handler(request)
+    except Problem as problem:
+        return problem.response()
+    except web.HTTPMethodNotAllowed as err:
+        return Problem("method-not-allowed", headers={"Allow": ", ".join(sorted(err.allowed_methods))}).response()
+    except web.HTTPNotFound:
+        return Problem("not-found", "no such address").response()
+    except web.HTTPException as err:
+        return Problem("invalid-request", err.reason).response()
+    except ConnectionError:
+        raise
+    except Exception:
+        occurrence = f"urn:uuid:{uuid.uuid4()}"
+        # The route, not the address: that may hold a stream's id.
+        route = request.match_info.route.resource
+        logger.error("%s at %s %s:\n%s", occurrence, request.method, route and route.canonical, traceback.format_exc())
+        return Problem("internal-error", occurrence=occurrence).response()
+
+
+async def common_headers(_request, response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Server"] = "IceTune"
+    response.headers.setdefault("Cache-Control", "no-store")

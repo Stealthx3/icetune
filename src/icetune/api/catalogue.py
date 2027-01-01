@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Search, browsing and single items, over every connector instance."""
+import asyncio
+import dataclasses
+import secrets
+import time
+from collections import OrderedDict
+
+from icetune import sdk
+from icetune.api.problems import Problem
+from icetune.api.store import Known, Register
+from icetune.runtime.channel import CallError
+
+KINDS = {"track", "album", "artist", "playlist", "station", "podcast", "episode", "folder"}
+EACH = 10  # seconds for each of several instances
+ONLY = 20  # for an item's only source
+CURSOR_LIFE = 3600
+CURSORS = 200  # kept for each client; the oldest goes first
+
+
+def compact(data) -> dict:
+    return {k: v for k, v in dataclasses.asdict(data).items() if v not in (None, [], {})}
+
+
+def problem_of(err: CallError, instance: str) -> Problem:
+    """What a failed call means to a client. What a source says about one item is judged by `ask`."""
+    if err.kind == "rate-limited":
+        return Problem("rate-limited", str(err), retry_after=err.retry_after, source=instance)
+    return Problem("source-failed", str(err), source=instance)
+
+
+@dataclasses.dataclass(frozen=True)
+class Part:
+    """One instance's share of a list: entries that didn't fit into the last page, and where to go on."""
+
+    instance: str
+    items: tuple[dict, ...] = ()
+    next: str | None = None
+    more: bool = True  # whether the instance has to be asked again
+
+
+class Cursors:
+    def __init__(self):
+        self.of_client = {}
+
+    def add(self, client: str, query: tuple, parts: list[Part]) -> str:
+        mine = self.of_client.setdefault(client, OrderedDict())
+        cursor = secrets.token_urlsafe(24)
+        mine[cursor] = (time.monotonic() + CURSOR_LIFE, query, parts)
+        if len(mine) > CURSORS:
+            mine.popitem(last=False)
+        return cursor
+
+    def get(self, client: str, query: tuple, cursor: str) -> list[Part]:
+        expires, made_for, parts = self.of_client.get(client, {}).get(cursor, (0, None, None))
+        if parts is None and any(cursor in theirs for theirs in self.of_client.values()):
+            raise Problem("cursor-invalid")
+        if expires <= time.monotonic():
+            raise Problem("cursor-expired", "start the listing again")
+        if made_for != query:
+            raise Problem("cursor-invalid", "made for another query")
+        return parts
+
+
+class Catalogue:
+    def __init__(self, supervisor, register: Register):
+        self.supervisor, self.register, self.cursors = supervisor, register, Cursors()
+
+    # Items
+
+    def remember(self, instance: str, items: list[sdk.Item]) -> list[Known]:
+        seen = []
+        for item in items:
+            fields = {"kind": item.kind, "title": item.title, "duration": item.duration, "live": item.live,
+                      "playable": item.playable, "browsable": item.browsable}
+            if item.subtitle:
+                fields["subtitle"] = item.subtitle
+            if item.format:
+                fields["format"] = compact(item.format)
+            # Artwork behind an address waits for the egress gateway (F2): the address may hold a key.
+            seen.append((item.key, fields, item.art.path if isinstance(item.art, sdk.File) else None))
+        return self.register.remember(instance, seen)
+
+    def shown(self, known: Known, available: bool = True) -> dict:
+        """The contract's Item. Without `available`, its source can't supply it now."""
+        item = dict(known.item)
+        format, art = item.pop("format", None), item.pop("art", None)
+        instance = self.supervisor.instances.get(known.instance)
+        available = available and instance is not None
+        source = {"instance": known.instance, "playable": item["playable"], "downloadable": False, "live": item["live"]}
+        if available:
+            source["connector"] = instance.manifest.id
+        if format:
+            source["format"] = format
+        if art:
+            item["art"] = f"/api/v1/art/{art}"
+        return item | {"id": known.id, "playable": item["playable"] and available, "downloadable": False,
+                       "sources": [source] if available else []}
+
+    def known(self, id: str) -> Known:
+        known = self.register.item(id)
+        if not known:
+            raise Problem("not-found", "IceTune doesn't know this item")
+        if known.gone:
+            raise Problem("item-gone")
+        return known
+
+    async def ask(self, known: Known, call):
+        """`call(instance)` for an item's source. Raises Problem."""
+        instance = self.supervisor.instances.get(known.instance)
+        if not instance:
+            raise Problem("no-source", "its connector was removed")
+        try:
+            return await call(instance)
+        except CallError as err:
+            if err.kind == "gone":
+                self.register.mark_gone(known.id)
+                raise Problem("item-gone") from None
+            if err.kind in ("not-found", "no-source"):
+                raise Problem("no-source", str(err), source=known.instance) from None
+            raise problem_of(err, known.instance) from None
+
+    async def item(self, id: str) -> dict:
+        known = self.known(id)
+        try:
+            item = await self.ask(known, lambda instance: instance.item(known.key))
+        except Problem as problem:
+            if problem.name == "item-gone":
+                raise
+            return self.shown(known, available=problem.name == "rate-limited")
+        if item.key != known.key:  # an answer about something else says nothing about this item
+            return self.shown(known)
+        return self.shown(self.remember(known.instance, [item])[0])
+
+    async def metadata(self, id: str) -> dict:
+        known = self.known(id)
+        found = compact(await self.ask(known, lambda instance: instance.metadata(known.key)))
+        if art := known.item.get("art"):
+            found["art"] = [{"url": f"/api/v1/art/{art}"}]
+        return found
+
+    # Lists
+
+    def instance(self, id: str):
+        try:
+            return self.supervisor.instances[id]
+        except KeyError:
+            raise Problem("not-found", "no such connector instance") from None
+
+    async def search(self, client: str, q: str, kinds: list[str], instance: str | None, limit: int, cursor):
+        if instance and "search" not in self.instance(instance).manifest.capabilities:
+            raise Problem("invalid-request", "instance: it can't search")
+        wanted = [k for k in kinds if k in KINDS]
+        if kinds and not wanted:
+            return {"items": [], "next": None, "partial": False}
+        names = [name for name, it in self.supervisor.instances.items()
+                 if "search" in it.manifest.capabilities and instance in (None, name)
+                 and (not wanted or set(wanted) & set(it.manifest.content))]
+
+        async def ask(name, next):
+            page = await self.running(name).search(q, wanted, limit, next, timeout=EACH)
+            return sdk.Page([i for i in page.items if not wanted or i.kind in wanted], page.next)
+
+        return await self.page(client, ("search", q, *sorted(kinds), instance), names, ask, limit, cursor, take_turns)
+
+    async def browse(self, client: str, parent: str | None, instance: str | None, limit: int, cursor):
+        if instance:
+            self.instance(instance)
+        if parent is None:
+            names = [name for name, it in self.supervisor.instances.items()
+                     if "browse" in it.manifest.capabilities and instance in (None, name)]
+
+            async def ask(name, next):
+                return await self.running(name).browse(None, limit, next, timeout=EACH)
+        else:
+            known = self.known(parent)
+            if not known.item["browsable"]:
+                return {"items": [], "next": None, "partial": False}
+            names = [known.instance]
+
+            async def ask(name, next):
+                return await self.ask(known, lambda it: it.browse(known.key, limit, next, timeout=ONLY))
+
+        return await self.page(client, ("browse", parent, instance), names, ask, limit, cursor, one_after_another)
+
+    def running(self, name):
+        try:
+            return self.supervisor.instances[name]
+        except KeyError:  # removed since the list was begun
+            raise CallError("unavailable", "the connector was removed") from None
+
+    async def page(self, client, query, names, ask, limit, cursor, arrange) -> dict:
+        """One page of a list that several instances fill. `ask(instance, next)` gets a Page from one of them."""
+        parts = self.cursors.get(client, query, cursor) if cursor else [Part(name) for name in names]
+        # The first page asks everyone. Later ones ask whoever's entries may be needed now and aren't here yet.
+        due = {p.instance for p in (parts[:1] if cursor and arrange is one_after_another else parts)
+               if p.more and len(p.items) < limit}
+
+        async def filled(part):
+            if part.instance not in due:
+                return part
+            try:
+                page = await ask(part.instance, part.next)
+            except CallError as err:
+                return problem_of(err, part.instance)
+            except Problem as problem:
+                return problem
+            items = tuple(self.shown(k) for k in self.remember(part.instance, page.items))
+            return Part(part.instance, part.items + items, page.next, page.next is not None)
+
+        answers = await asyncio.gather(*(filled(part) for part in parts))
+        failed = {p.instance: a for p, a in zip(parts, answers, strict=True) if isinstance(a, Problem)}
+        parts = [Part(p.instance, p.items, None, False) if isinstance(a, Problem) else a
+                 for p, a in zip(parts, answers, strict=True)]
+        if failed and len(failed) == len(due) and not any(p.items for p in parts):
+            raise worst(list(failed.values()))
+        items, parts = arrange(parts, limit)
+        parts = [p for p in parts if p.items or p.more]
+        page = {"items": items, "next": self.cursors.add(client, query, parts) if parts else None,
+                "partial": bool(failed)}
+        if failed:
+            page["errors"] = [{"instance": name, "problem": p.document} for name, p in failed.items()]
+        return page
+
+
+def worst(problems: list[Problem]) -> Problem:
+    """The one answer when nobody could give any: wait if all of them asked for that, for the shortest time."""
+    if len(problems) == 1:
+        return problems[0]
+    if all(p.name == "rate-limited" for p in problems):
+        waits = [p.retry_after for p in problems if p.retry_after is not None]
+        return Problem("rate-limited", "every source asks to wait", retry_after=min(waits, default=None))
+    return Problem("source-failed", "no connector could answer")
+
+
+def take_turns(parts: list[Part], limit: int) -> tuple[list[dict], list[Part]]:
+    left, items = [list(p.items) for p in parts], []
+    while len(items) < limit and any(left):
+        for mine in left:
+            if mine and len(items) < limit:
+                items.append(mine.pop(0))
+    return items, [dataclasses.replace(p, items=tuple(mine)) for p, mine in zip(parts, left, strict=True)]
+
+
+def one_after_another(parts: list[Part], limit: int) -> tuple[list[dict], list[Part]]:
+    items, rest = [], list(parts)
+    for n, part in enumerate(parts):
+        room = limit - len(items)
+        items += part.items[:room]
+        rest[n] = dataclasses.replace(part, items=part.items[room:])
+        if rest[n].items or part.more:
+            break  # the next instance's entries come after all of this one's
+    return items, rest
