@@ -84,7 +84,7 @@ class Catalogue:
 
     # Items
 
-    def remember(self, instance: str, items: list[sdk.Item]) -> list[Known]:
+    async def remember(self, instance: str, items: list[sdk.Item]) -> list[Known]:
         seen = []
         for item in items:
             fields = compact(item) | {"duration": item.duration}  # null there, when it isn't known
@@ -92,7 +92,7 @@ class Catalogue:
                 fields.pop(own, None)
             # Artwork behind an address waits for the egress gateway (F2): the address may hold a key.
             seen.append((item.key, fields, item.art.path if isinstance(item.art, sdk.File) else None))
-        return self.register.remember(instance, seen)
+        return await self.register.ask(self.register.remember, instance, seen)
 
     def sources(self, known: Known) -> list[Source]:
         """Those that may be there, in the administrator's order."""
@@ -118,8 +118,8 @@ class Catalogue:
         return item | {"id": known.id, "playable": any(s["playable"] for s in sources), "downloadable": False,
                        "sources": sources}
 
-    def known(self, id: str) -> Known:
-        known = self.register.item(id)
+    async def known(self, id: str) -> Known:
+        known = await self.register.ask(self.register.item, id)
         if not known:
             raise Problem("not-found", "IceTune doesn't know this item")
         if known.gone:
@@ -140,16 +140,14 @@ class Catalogue:
         try:
             return await call(instance)
         except CallError as err:
-            if err.kind == "gone":
-                self.register.mark_gone(source.id)
-                if self.register.item(source.id).gone:
-                    raise Problem("item-gone") from None
+            if err.kind == "gone" and await self.register.ask(self.register.mark_gone, source.id):
+                raise Problem("item-gone") from None
             if err.kind in ("gone", "not-found", "no-source"):
                 raise Problem("no-source", str(err), source=source.instance) from None
             raise problem_of(err, source.instance) from None
 
     async def item(self, id: str) -> dict:
-        known = self.known(id)
+        known = await self.known(id)
         if not self.sources(known):
             return self.shown(known)
         source = self.source(known)
@@ -161,10 +159,10 @@ class Catalogue:
             return self.shown(known, away=None if problem.name == "rate-limited" else source)
         if item.key != source.key:  # an answer about something else says nothing about this item
             return self.shown(known)
-        return self.shown(self.remember(source.instance, [item])[0])
+        return self.shown((await self.remember(source.instance, [item]))[0])
 
     async def metadata(self, id: str) -> dict:
-        known = self.known(id)
+        known = await self.known(id)
         source = self.source(known)
         found = compact(await self.ask(source, lambda instance: instance.metadata(source.key)))
         if art := known.item.get("art"):
@@ -204,7 +202,7 @@ class Catalogue:
             async def ask(name, next):
                 return await self.running(name).browse(None, limit, next, timeout=EACH)
         else:
-            known = self.known(parent)
+            known = await self.known(parent)
             if not known.item["browsable"]:
                 return {"items": [], "next": None, "partial": False}
             source = self.source(known)
@@ -234,7 +232,7 @@ class Catalogue:
                 return part
             try:
                 page = await ask(part.instance, part.next)
-                items = tuple(k.id for k in self.remember(part.instance, page.items))
+                items = tuple(k.id for k in await self.remember(part.instance, page.items))
             except CallError as err:
                 return problem_of(err, part.instance)
             except Problem as problem:
@@ -256,7 +254,8 @@ class Catalogue:
         errors |= {name: problem.document for name, problem in failed.items()}
         ids, parts = arrange(parts, limit)
         parts = [p for p in parts if p.items or p.more]
-        items = [self.shown(known) for id in ids if (known := self.register.item(id)) and not known.gone]
+        found = await self.register.ask(self.register.items, ids)
+        items = [self.shown(known) for known in found if known and not known.gone]
         page = {"items": items, "next": self.cursors.add(client, query, parts, errors) if parts else None,
                 "partial": bool(errors)}
         if errors:

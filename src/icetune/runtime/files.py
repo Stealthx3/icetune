@@ -41,11 +41,11 @@ class Folder:
             raise FileError("not a file")
         return at
 
-    def read(self, path: str) -> bytes:
+    def read(self, path: str, most: int = MAX_READ) -> bytes:
         with open(self.open(path), "rb") as f:
-            data = f.read(MAX_READ + 1)
-        if len(data) > MAX_READ:
-            raise FileError(f"larger than {MAX_READ // 1024} KiB")
+            data = f.read(most + 1)
+        if len(data) > most:
+            raise FileError(f"larger than {most // 1024} KiB")
         return data
 
     def names(self, path: str) -> list[str]:

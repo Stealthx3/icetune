@@ -180,3 +180,9 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
 - **2027-01-01** · decision · coordinating session (owner may veto) · Values from the query of an address in the settings never
   make IceTune refuse a returned address, except a key of an https address on an http one. Replaces "only if its name and its
   look say that it is a secret" — _why:_ the source gave out that token itself, and its entries carry it
+- **2027-01-01** · decision · coordinating session (owner may veto) · While the disk doesn't answer, open streams go on for 30
+  seconds with the last answer about their client. One removed on the panel ends at once — _why:_ sound that stops because of
+  a busy disk is worse for everybody than half a minute for a client that the terminal has removed
+- **2027-01-01** · decision · session (owner may veto) · Each database has one thread, and what belongs together is one job on it.
+  At the end IceTune waits about 7 seconds in all, then breaks the running job off — _why:_ Docker kills after 10 seconds,
+  and SQLite undoes what wasn't finished

@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The client API's addresses: who may call what, what fits, and the answers."""
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import re
+import sqlite3
 import time
 import traceback
 import uuid
@@ -24,6 +26,7 @@ from icetune.runtime.files import FileError
 logger = logging.getLogger("icetune.api")
 
 WHOLE = 25  # seconds until an answer has to begin, whatever it waits for
+HEALTH = 2  # seconds to look up the token of whoever asks for the health
 STARTING = 30  # seconds in which a missing runner isn't a failure yet
 KEEP_ALIVE = 75  # seconds a connection may wait for its next request, or for its first
 MAX_BODY = 64 * 1024
@@ -119,24 +122,25 @@ class Api:
         player.add(app)
         return app
 
-    def client(self, request) -> Client | None:
+    async def client(self, request) -> Client | None:
         values = request.headers.getall("Authorization", [])
         match = TOKEN.fullmatch(values[0].strip()) if len(values) == 1 else None
-        return self.config.client_of(match[1]) if match else None
+        client = await self.config.ask(self.config.client_of, match[1]) if match else None
+        return client if client and client.id not in self.config.out else None
 
     def guarded(self, handler, scope: str | None = "catalogue"):
         """`handler(request, client)` for clients with the scope, and with a limit on the whole. Operations without a
         scope don't concern a user."""
         async def guard(request):
-            client = self.client(request)
-            if not client:
-                raise Problem("token-invalid")
-            if scope and "X-IceTune-User" in request.headers:
-                raise Problem("user-not-allowed")
-            if scope and scope not in client.scopes:
-                raise Problem("scope-missing", f"it needs {scope}")
             try:
                 async with asyncio.timeout(WHOLE):
+                    client = await self.client(request)
+                    if not client:
+                        raise Problem("token-invalid")
+                    if scope and "X-IceTune-User" in request.headers:
+                        raise Problem("user-not-allowed")
+                    if scope and scope not in client.scopes:
+                        raise Problem("scope-missing", f"it needs {scope}")
                     return await handler(request, client)
             except TimeoutError:
                 raise Problem("source-failed", f"no answer within {WHOLE} seconds") from None
@@ -155,8 +159,10 @@ class Api:
             checks[f"instance:{name}"] = shown_status(instance)
         fine = all(status in ("ok", "disabled") for status in checks.values())
         answer = {"status": runner if runner != "ok" else "ok" if fine else "degraded"}
-        if self.client(request):
-            answer["checks"] = checks
+        with contextlib.suppress(TimeoutError, sqlite3.Error):
+            async with asyncio.timeout(HEALTH):
+                if await self.client(request):
+                    answer["checks"] = checks
         return web.json_response(answer, status=200 if runner == "ok" else 503)
 
     async def version(self, _request, _client):
@@ -207,16 +213,15 @@ class Api:
         size = parameter(request, "size")  # checked only: IceTune has one size of each image
         if size is not None and not (re.fullmatch(r"[0-9]{2,4}", size) and 32 <= int(size) <= 2048):
             raise Problem("invalid-request", "size: must be 32 to 2048")
-        found = self.register.art(fitting("art", request.match_info["art"], ART))
+        found = await self.register.ask(self.register.art, fitting("art", request.match_info["art"], ART))
         instance = found and self.supervisor.instances.get(found[0])
         if not instance:
             raise Problem("not-found")
         try:
-            with open(instance.folder.open(found[1]), "rb") as file:
-                data = await asyncio.to_thread(file.read, MAX_ART + 1)
+            data = await asyncio.to_thread(instance.folder.read, found[1], MAX_ART)
         except (FileError, OSError):
             raise Problem("source-failed", "the image can't be read", source=instance.name) from None
-        if len(data) > MAX_ART or not (kind := image_type(data)):
+        if not (kind := image_type(data)):
             raise Problem("source-failed", "not an image IceTune serves", source=instance.name)
         tag = f'"{hashlib.sha256(data).hexdigest()[:32]}"'
         headers = {"ETag": tag, "Cache-Control": "private, max-age=86400",
@@ -234,7 +239,7 @@ class Api:
         format = asked.get("format", "original")
         if not isinstance(format, str) or format not in FORMATS:
             raise Problem("invalid-request", "format: doesn't fit")
-        known = self.catalogue.known(id)
+        known = await self.catalogue.known(id)
         if format != "original":
             raise Problem("format-unavailable", "this version serves the original only")
         source = self.catalogue.source(known)

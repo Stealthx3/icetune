@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -32,6 +33,8 @@ MAX_STREAMS = 1000  # addresses for each client; the one unused for longest goes
 FIRST_BYTE = 25
 CHUNK = 256 * 1024
 CHECK = 1  # seconds between two looks at whether an open response may go on
+PATIENCE = 2  # seconds to ask whether a client may still listen, before the last answer counts
+OLD = 30  # seconds that it counts while the disk doesn't answer: a busy one mustn't stop the sound
 clock = time.monotonic
 ID = re.compile(r"[A-Za-z0-9_-]{22,64}")
 RANGE = re.compile(r"bytes=([0-9]{0,18})-([0-9]{0,18})")
@@ -73,13 +76,31 @@ class Entry:
         return end if self.open or self.idle is None else min(end, self.used + self.idle)
 
 
+def open_file(folder, path):
+    file = os.fdopen(folder.open(path), "rb", buffering=0)
+    return file, os.fstat(file.fileno())
+
+
+async def opened(folder, path):
+    """open_file() on a thread. A file that nobody waits for any more is closed."""
+    job = asyncio.get_running_loop().run_in_executor(None, open_file, folder, path)
+    try:
+        return await asyncio.shield(job)
+    except asyncio.CancelledError:
+        job.add_done_callback(lambda job: job.cancelled() or job.exception() or job.result()[0].close())
+        raise
+
+
 class Streams:
     def __init__(self, config, supervisor):
         self.config, self.supervisor, self.entries = config, supervisor, {}
         self.open_of = defaultdict(set)  # each client's responses
+        self.may = {}  # when each client was last known to be allowed to stream
+        self.asking = None  # the task that keeps this up to date while responses are open
+        config.tell.append(self.drop)
 
     def add(self, client: str, instance, key: str, stream: sdk.Stream) -> dict:
-        now = clock()
+        now = self.may[client] = clock()  # it has just resolved
         live = stream.live or isinstance(stream.source, sdk.Held)
         idle = IDLE if live else None if stream.duration is None else max(IDLE, stream.duration)
         self.entries = {id: e for id, e in self.entries.items() if e.ends() > now}
@@ -96,16 +117,52 @@ class Streams:
         return {"url": f"/api/v1/streams/{id}", "live": live, "duration": stream.duration, "instance": instance.name,
                 "expires_at": at(entry.ends()), "ends_at": at(entry.made + LIFE)}
 
+    def known(self, client: str) -> bool:
+        """Whether the client may stream, as far as IceTune knows without asking the disk."""
+        return client not in self.config.out and clock() - self.may.get(client, -OLD) < OLD
+
     def allowed(self, entry: Entry) -> bool:
-        client = self.config.client(entry.client)
-        return bool(entry.ends() > clock() and client and "stream" in client.scopes
-                    and self.supervisor.instances.get(entry.instance.name) is entry.instance)
+        return (entry.ends() > clock() and self.known(entry.client)
+                and self.supervisor.instances.get(entry.instance.name) is entry.instance)
+
+    async def ask(self):
+        """Who may stream now."""
+        began = clock()
+        there = await self.config.ask(self.config.streaming)
+        self.may = dict.fromkeys(there, began)
+
+    async def keep_asking(self):
+        """One question for everybody, however many responses are open."""
+        said = False
+        while any(self.open_of.values()):
+            try:
+                await self.ask()
+                said = False
+            except Exception:
+                if not said:
+                    logger.exception("couldn't check who may stream; the last answer counts for %d seconds", OLD)
+                said = True
+            await asyncio.sleep(CHECK)
+
+    def drop(self, client: str):
+        """Falls silent at once: this process has removed it."""
+        for response in list(self.open_of[client]):
+            if response.transport:
+                response.transport.abort()
+        self.entries = {id: e for id, e in self.entries.items() if e.client != client}
 
     async def open(self, request: web.Request) -> web.StreamResponse:
         id = request.match_info["stream"]
         if not ID.fullmatch(id):
             raise Problem("not-found")
-        entry = self.entries.get(id)
+        entry, answered = self.entries.get(id), False
+        if entry:
+            with contextlib.suppress(TimeoutError, sqlite3.Error):
+                async with asyncio.timeout(PATIENCE):
+                    await self.ask()
+                answered = True
+            if not answered and entry.client not in self.config.out and not self.known(entry.client):
+                raise Problem("source-failed", "IceTune's database doesn't answer")  # it may go on later
         if not entry or not self.allowed(entry):
             self.entries.pop(id, None)
             raise Problem("stream-ended", "resolve the item again")
@@ -119,6 +176,8 @@ class Streams:
             self.make_room(responses)
         entry.open += 1
         responses.add(mine)
+        if not self.asking or self.asking.done():
+            self.asking = asyncio.create_task(self.keep_asking())
         try:
             return await serve(request, entry, mine)
         finally:
@@ -204,11 +263,10 @@ class Streams:
         if not isinstance(entry.stream.source, sdk.File):
             raise Problem("source-failed", "this version can't fetch from addresses yet", source=entry.instance.name)
         try:
-            file = os.fdopen(entry.instance.folder.open(entry.stream.source.path), "rb", buffering=0)
-        except FileError:
+            file, stat = await opened(entry.instance.folder, entry.stream.source.path)
+        except (FileError, OSError):
             raise Problem("source-failed", "the file can't be read", source=entry.instance.name) from None
         with file:
-            stat = os.fstat(file.fileno())
             size = stat.st_size
             version = hashlib.sha256(f"{stat.st_ino} {size} {stat.st_mtime_ns}".encode())
             tag = f'"{version.hexdigest()[:32]}"'
