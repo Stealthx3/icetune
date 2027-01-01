@@ -261,7 +261,7 @@ def test_settings():
     ("https://a.example.org/?api_key=x+y&a=1&b=&c", "https://a.example.org/?api_key=…&a=…&b=&…", (), ("x y", "x+y")),
     ("https://a.example.org/?api_key=x7+Kp29QmL4", "https://a.example.org/?api_key=…", (),
      ("x7 Kp29QmL4", "x7+Kp29QmL4")),
-    ("https://a.example.org/?key=1&token=ab&pin=123", "https://a.example.org/?key=…&token=…&pin=…", (), ("123",)),
+    ("https://a.example.org/?key=1&token=ab&password=123", "https://a.example.org/?key=…&token=…&password=…", (), ("123",)),
     ("https://a.example.org/?sort_key=artist&token=abc", "https://a.example.org/?sort_key=…&token=…", (),
      ("artist", "abc")),
     ("https://me:caf%E9-pass@a.example.org/", "https://…@a.example.org/",  # pii-scan: allow (no email address)
