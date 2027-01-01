@@ -224,10 +224,21 @@ def test_messages_stay_short():
     assert all(len(p) <= 300 for p in caught.value.problems) and len(str(caught.value)) < 7000
 
 
-def test_amounts_have_a_maximum():
-    cap = "{caps: [{what: streams, amount: %s, period: day}]}"
-    assert m.load(changed(limits=cap % "1e12").encode())
-    assert "amount" in refusal(changed(limits=cap % "1e300"))
+@pytest.mark.parametrize("field, line, text", [
+    ("amount", "limits", "{caps: [{what: streams, amount: %s, period: day}]}"),
+    ("search", "limits", "{caps: [{what: units, amount: 5, period: day, cost: {search: %s}}]}"),
+    ("requests", "limits", "{requests: [{requests: %s, per_seconds: 1}]}"),
+    ("per_seconds", "limits", "{requests: [{requests: 1, per_seconds: %s}]}"),
+    ("burst", "limits", "{requests: [{requests: 1, per_seconds: 1, burst: %s}]}"),
+    ("minimum", "settings", "[{key: n, type: integer, label: N, minimum: -%s}]"),
+    ("maximum", "settings", "[{key: n, type: integer, label: N, maximum: %s}]"),
+    ("default", "settings", "[{key: n, type: integer, label: N, default: %s}]"),
+    ("default", "settings", "[{key: n, type: integer, label: N, default: -%s}]"),
+])
+def test_numbers_have_a_maximum(field, line, text):
+    assert m.load(changed(**{line: text % "1e12"}).encode())
+    assert field in refusal(changed(**{line: text % "1000000000001"}))
+    assert field in refusal(changed(**{line: text % "1e300"}))
 
 
 def test_every_problem_is_listed():

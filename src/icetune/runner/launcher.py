@@ -376,10 +376,6 @@ class Launcher:
             raise RequestError("memory_mb: must be 16 to 1024")
         if instance in self.running:
             raise RequestError("already running")
-        end = time.monotonic() + 2
-        while not self.free and self.cleaners and time.monotonic() < end:
-            self.reap()  # a slot is being cleaned right now
-            time.sleep(0.002)
         if not self.free:
             raise RequestError("no free slot")
         with contextlib.ExitStack() as undo:

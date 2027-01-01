@@ -180,3 +180,11 @@ def test_settings():
         with pytest.raises(settings.SettingsError) as caught:
             settings.resolve(m, ({"s": "secret"} if bad and "s" not in bad else {}) | bad)
         assert "secret" not in str(caught.value)
+
+
+def test_whole_numbers_have_limits_without_the_manifest_naming_any():
+    m = manifest(settings=[{"key": "n", "type": "integer", "label": "N"}])
+    assert settings.resolve(m, {"n": 10**12}) and settings.resolve(m, {"n": -10**12})
+    for value in (10**12 + 1, -10**12 - 1):
+        with pytest.raises(settings.SettingsError):
+            settings.resolve(m, {"n": value})
