@@ -16,6 +16,7 @@ The container has no network. The one address connectors can reach is the gatewa
 opens it and hands it to IceTune, which answers there.
 """
 import collections
+import contextlib
 import json
 import os
 import re
@@ -41,6 +42,8 @@ TICK = 0.25
 MAX_THREADS = 32
 MAX_FILES = 64  # also bounds what pipes and socket buffers hold, which no limit counts
 MAX_SCRATCH_FILES = 65536
+OOM_SCORE = 500  # if the container runs out of memory, a connector goes before the launcher
+RETRY = 5.0  # seconds until a failed cleaning is tried again
 ADDRESS_ROOM = 256  # MiB of address space beyond the memory limit: code, and room the allocator only reserves
 MAX_REQUEST = 8192
 INSTANCE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -99,9 +102,8 @@ def become(uid):
     os.setresuid(uid, uid, uid)
 
 
-def as_user(uid, action, timeout=2.0):
-    """Run action in a short-lived process of that user; True when it succeeded in time. Only for a user id that has
-    no connector running, which could otherwise signal it."""
+def fork_as(uid, action):
+    """Start a process that does one thing as that user; its exit status is 0 when it worked."""
     pid = os.fork()
     if pid == 0:
         code = 1
@@ -111,6 +113,16 @@ def as_user(uid, action, timeout=2.0):
             code = 0
         finally:
             os._exit(code)
+    return pid
+
+
+def as_user(uid, action, timeout=2.0):
+    """Run action in a short-lived process of that user; True when it succeeded in time. Only for a user id that has
+    no connector running, which could otherwise signal it."""
+    try:
+        pid = fork_as(uid, action)
+    except OSError:
+        return False
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         done, result = os.waitpid(pid, os.WNOHANG)
@@ -128,6 +140,16 @@ def usage(pid):
     if s["State"].startswith(("Z", "X")):
         return None
     return sum(int(s.get(k, "0 kB").split()[0]) for k in ("RssAnon", "RssShmem"))
+
+
+def oom_score(pid):
+    return int(read(f"/proc/{pid}/oom_score_adj"))
+
+
+def own_folder(uid):
+    """The connector's own directory. The one above it belongs to root, and only this user's group may pass through
+    it, so a connector can't open its files to another one, whatever modes it sets."""
+    return f"{SCRATCH}/{uid}/own"
 
 
 def empty(path):
@@ -166,7 +188,7 @@ def empty(path):
 
 def run_connector(uid, channel, memory_mb, path, entry):
     """In the new process: give up everything, then become the connector. Never returns normally."""
-    scratch = f"{SCRATCH}/{uid}"
+    scratch = own_folder(uid)
     keep = os.dup(channel.fileno()) if channel.fileno() <= 3 else channel.fileno()
     null = os.open("/dev/null", os.O_RDWR)
     for fd in (0, 1, 2):
@@ -174,12 +196,14 @@ def run_connector(uid, channel, memory_mb, path, entry):
     os.dup2(keep, 3)  # every other descriptor closes itself at exec
     os.umask(0o077)
     os.setsid()
-    os.nice(5)
+    os.nice(19)  # the launcher must get its turn however busy the connectors are
     with open("/proc/self/oom_score_adj", "w") as f:
-        f.write("500")  # if the whole container runs out of memory, a connector goes before the launcher
+        f.write(str(OOM_SCORE))
     memory = memory_mb * 1024 * 1024
     for what, limit in (
-        (resource.RLIMIT_CORE, 0),
+        # 1, not 0: when the host hands crashes to a program, the kernel ignores 0 and gives it the connector's memory,
+        # secrets included. 1 is the value it takes as "no dump" there, and it is too small for a file.
+        (resource.RLIMIT_CORE, 1),
         (resource.RLIMIT_MSGQUEUE, 0),
         (resource.RLIMIT_MEMLOCK, 0),
         (resource.RLIMIT_NOFILE, MAX_FILES),
@@ -209,6 +233,7 @@ class Connector:
     pid: int
     memory_mb: int
     ended: bool = False  # the kernel confirmed it; until then the process id can't belong to anyone else
+    retry: float = 0.0  # when to try again to end it and clean its slot
 
 
 class Launcher:
@@ -216,6 +241,8 @@ class Launcher:
         self.icetune_uid, self.icetune_gid = icetune_uid, icetune_gid
         self.free = collections.deque()
         self.running = {}
+        self.closing = {}  # by user id: connectors whose slot isn't free again yet
+        self.cleaners = {}  # process id: user id
         self.client = None
         self.selector = selectors.DefaultSelector()
         self.stopping = False
@@ -223,19 +250,24 @@ class Launcher:
     # Set-up
 
     def prepare(self):
-        for shared in ("/dev/shm", "/dev/mqueue"):
+        for shared in ("/dev/shm", "/dev/mqueue", "/dev/pts"):
             if os.path.isdir(shared):
                 os.chmod(shared, 0o700)  # no place where one connector could leave something for another
-        # Each user makes its own private directory; after that nobody but root can add one.
-        os.chmod(SCRATCH, 0o1777)
-        for uid in range(FIRST_UID, FIRST_UID + SLOTS):
-            path = f"{SCRATCH}/{uid}"
-            if not os.path.isdir(path) and not as_user(uid, lambda p=path: os.mkdir(p, 0o700)):
-                raise SetupError(f"tmpfs: could not make a private directory in {SCRATCH}")
-            if os.stat(path).st_uid != uid:
-                raise SetupError(f"tmpfs: {path} belongs to someone else")
-            self.free.append(uid)
         os.chmod(SCRATCH, 0o711)
+        for uid in range(FIRST_UID, FIRST_UID + SLOTS):
+            above, own = f"{SCRATCH}/{uid}", own_folder(uid)
+            if not os.path.isdir(above):
+                os.setegid(uid)  # the directory gets this group
+                try:
+                    os.mkdir(above)
+                finally:
+                    os.setegid(0)
+                os.chmod(above, 0o770)  # the user makes its own one inside; after that nobody can add any
+                made = as_user(uid, lambda p=own: os.mkdir(p, 0o700))
+                os.chmod(above, 0o710)
+                if not made:
+                    raise SetupError(f"tmpfs: could not make a private directory in {SCRATCH}")
+            self.free.append(uid)
 
     def listen(self):
         self.gateway = socket.create_server(GATEWAY, backlog=128)
@@ -312,6 +344,8 @@ class Launcher:
             answer = {"id": number, "ok": True, **answer}
         except RequestError as err:
             answer = {"id": number, "ok": False, "error": str(err)}
+        except OSError as err:  # such as no room for another process; the other connectors carry on
+            answer = {"id": number, "ok": False, "error": f"could not {op}: {err.strerror}"}
         except (ValueError, AttributeError, TypeError):
             answer = {"id": number, "ok": False, "error": "not a valid request"}
         self.send(answer, fds)
@@ -335,10 +369,16 @@ class Launcher:
             raise RequestError("already running")
         if not self.free:
             raise RequestError("no free slot")
+        with contextlib.ExitStack() as undo:
+            ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            undo.callback(ours.close)
+            undo.callback(theirs.close)
+            failed_r, failed_w = os.pipe()
+            undo.callback(os.close, failed_r)
+            undo.callback(os.close, failed_w)
+            pid = os.fork()
+            undo.pop_all()
         uid = self.free.popleft()
-        ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-        failed_r, failed_w = os.pipe()
-        pid = os.fork()
         if pid == 0:
             try:
                 run_connector(uid, theirs, memory_mb, path, entry)
@@ -359,15 +399,23 @@ class Launcher:
         return uid, ours
 
     def finish(self, instance, reason):
-        """Stop the instance, clean its slot and tell IceTune."""
+        """Stop the instance, tell IceTune and have its slot cleaned."""
         connector = self.running.pop(instance)
-        uid = connector.uid
-        if self.kill(connector) and as_user(uid, lambda: empty(f"{SCRATCH}/{uid}"), timeout=10):
-            self.free.append(uid)
-        else:
-            self.log(f"user {uid} could not be cleaned; its slot stays closed")
+        self.close_slot(connector)
         self.log(f"ended {instance}: {reason}")
         self.send({"event": "ended", "instance": instance, "reason": reason})
+
+    def close_slot(self, connector):
+        """End the connector for certain and empty its folder, in a process of its own so that nobody waits for it.
+        The slot is free again once that worked; until then `tick` tries again."""
+        self.closing[connector.uid] = connector
+        connector.retry = time.monotonic() + RETRY
+        if not self.kill(connector):
+            self.log(f"user {connector.uid}: its process doesn't end; will try again")
+            return
+        with contextlib.suppress(OSError):  # no room for a process now
+            pid = fork_as(connector.uid, lambda: empty(own_folder(connector.uid)))
+            self.cleaners[pid] = connector.uid
 
     def kill(self, connector):
         """End a connector with all its threads; True once the kernel confirms it. Nothing a connector does can
@@ -382,20 +430,31 @@ class Launcher:
         return connector.ended
 
     def reap(self):
-        """Collect finished processes (this is process 1) and mark the connectors among them."""
+        """Collect finished processes (this is process 1): cleaners free their slot, connectors are marked as ended."""
         while True:
             try:
-                pid, _ = os.waitpid(-1, os.WNOHANG)
+                pid, result = os.waitpid(-1, os.WNOHANG)
             except ChildProcessError:
                 return
             if not pid:
                 return
-            for connector in self.running.values():
+            if pid in self.cleaners:
+                uid = self.cleaners.pop(pid)
+                if result == 0:
+                    del self.closing[uid]
+                    self.free.append(uid)
+                else:
+                    self.log(f"user {uid}: its folder could not be emptied; will try again")
+                continue
+            for connector in [*self.running.values(), *self.closing.values()]:
                 if connector.pid == pid:
                     connector.ended = True
 
     def tick(self):
         self.reap()
+        for uid, connector in self.closing.items():
+            if uid not in self.cleaners.values() and time.monotonic() >= connector.retry:
+                self.close_slot(connector)
         for instance, connector in list(self.running.items()):
             if instance not in self.running:
                 continue  # IceTune went away while an earlier one was being ended
@@ -404,6 +463,8 @@ class Launcher:
                 self.finish(instance, "exited")
             elif used > connector.memory_mb * 1024:
                 self.finish(instance, "memory")
+            elif oom_score(connector.pid) < OOM_SCORE:
+                self.finish(instance, "oom-score")  # it may lower its own, which would put honest ones first
 
     def log(self, text):
         print(f"launcher: {text}", file=sys.stderr, flush=True)

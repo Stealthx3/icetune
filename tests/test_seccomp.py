@@ -64,6 +64,13 @@ def test_shared_memory(machine):
         assert run(machine, nr, (0, 4096, 3, flags)) == REFUSED
 
 
+def test_pipes_keep_their_size(machine):
+    nr = call(machine, "fcntl")
+    assert run(machine, nr, (3, 1031, 1 << 20)) == REFUSED
+    for command in (1, 2, 3, 4, 1030, 1032):  # descriptor flags, file flags, duplicating, asking a pipe's size
+        assert run(machine, nr, (3, command)) == s.ALLOW
+
+
 def test_threads_but_no_processes_or_namespaces(machine):
     nr = call(machine, "clone")
     assert run(machine, nr, (0x3D0F00,)) == s.ALLOW  # what a thread uses

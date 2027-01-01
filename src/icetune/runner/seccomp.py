@@ -7,6 +7,7 @@ It comes on top of Docker's own filter and closes what user ids and file rights 
 - no listening and no other sockets than IPv4 TCP, so a connector has no port another one could reach, no DNS over
   UDP and no Unix sockets to the launcher. Of socket pairs only streams, because a datagram pair receives from
   strangers;
+- no larger pipes: what a pipe holds isn't in the process's account, and 64 KiB each is the normal size;
 - no shared memory (shared mappings, memfd, System V and POSIX IPC), which would outlive the process or escape the
   launcher's count. What sockets, pipes and scratch files hold isn't counted per connector: the limit on open files
   keeps the first two small, and the container's total holds the rest;
@@ -25,6 +26,7 @@ ALLOW, KILL, ERRNO = 0x7FFF0000, 0x80000000, 0x00050000
 EPERM, ENOSYS = 1, 38
 NR, ARCH, ARG0, ARG1, ARG2, ARG3 = 0, 4, 16, 24, 32, 40  # offsets in struct seccomp_data; little-endian low halves
 
+F_SETPIPE_SZ = 1031
 AF_UNIX, AF_INET, SOCK_STREAM, SOCK_TYPE_MASK, IPPROTO_TCP = 1, 2, 1, 0xF, 6
 MAP_SHARED = 0x01  # also set in MAP_SHARED_VALIDATE
 CLONE_THREAD, CLONE_NEW_ANY = 0x00010000, 0x7E020000
@@ -36,7 +38,7 @@ COMMON = {
 ARCHES = {
     "x86_64": {
         "audit": 0xC000003E,
-        "calls": {"socket": 41, "socketpair": 53, "clone": 56, "clone3": 435, "mmap": 9},
+        "calls": {"socket": 41, "socketpair": 53, "clone": 56, "clone3": 435, "mmap": 9, "fcntl": 72},
         "denied": {
             "fork": 57, "vfork": 58,
             "bind": 49, "listen": 50, "accept": 43, "accept4": 288, "ptrace": 101, "process_vm_readv": 310,
@@ -47,7 +49,7 @@ ARCHES = {
     },
     "aarch64": {
         "audit": 0xC00000B7,
-        "calls": {"socket": 198, "socketpair": 199, "clone": 220, "clone3": 435, "mmap": 222},
+        "calls": {"socket": 198, "socketpair": 199, "clone": 220, "clone3": 435, "mmap": 222, "fcntl": 25},
         "denied": {
             "bind": 200, "listen": 201, "accept": 202, "accept4": 242, "ptrace": 117, "process_vm_readv": 270,
             "process_vm_writev": 271, "kcmp": 272, "memfd_create": 279, "shmget": 194, "shmat": 196, "msgget": 186,
@@ -90,6 +92,7 @@ def build(machine: str) -> list[tuple[int, int, int, int]]:
         (RET, 0, 0, ALLOW),
     ]
     out += [(JEQ, 0, 4, calls["mmap"]), (LD, 0, 0, ARG3), (JSET, 0, 1, MAP_SHARED), deny, (RET, 0, 0, ALLOW)]
+    out += [(JEQ, 0, 4, calls["fcntl"]), (LD, 0, 0, ARG1), (JEQ, 0, 1, F_SETPIPE_SZ), deny, (RET, 0, 0, ALLOW)]
     out += [
         (JEQ, 0, 10, calls["socket"]),
         (LD, 0, 0, ARG0), (JEQ, 0, 6, AF_INET),

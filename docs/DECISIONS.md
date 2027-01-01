@@ -60,3 +60,6 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   another's code and get its secrets
 - **2026-12-31** · decision · coordinating session (owner may veto) · CPU shares per connector wait until custom
   connectors (0.4) — _why:_ F1 to 0.3 run built-in connectors only
+- **2026-12-31** · decision · coordinating session (owner may veto) · Accepted as a limit: two connectors that want to
+  can pass each other data (`docs/RUNNER.md` lists the ways) — _why:_ hiding processes from each other needs
+  `SYS_ADMIN` in the launcher, and would close only some of the ways

@@ -22,7 +22,7 @@ def launcher(monkeypatch):
         raise BrokenPipeError
 
     monkeypatch.setattr(module.socket, "send_fds", gone)
-    monkeypatch.setattr(module, "as_user", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(module, "fork_as", lambda *_: 103)
     monkeypatch.setattr(module, "usage", lambda _pid: 10**9)
     monkeypatch.setattr(module.Launcher, "reap", lambda _: None)
     monkeypatch.setattr(module.Launcher, "kill", lambda *_: True)
