@@ -18,6 +18,7 @@ from icetune.admin import reach, server, store
 from icetune.admin.reach import Reach, ReachError
 from icetune.admin.store import TERMINAL, Admins
 from icetune.api.store import Config
+from icetune.runtime import gateway
 
 KEYED = manifests.check({**SHELF.data, "id": "keyed", "name": "Keyed", "instances": "multiple", "settings": [
     {"key": "key", "type": "secret", "label": "Key", "required": True},
@@ -27,6 +28,10 @@ FEED = manifests.check({**SHELF.data, "id": "feed", "name": "Feed", "instances":
     {"key": "server", "type": "url", "label": "Server"}, {"key": "other", "type": "url", "label": "Other"},
     {"key": "key", "type": "secret", "label": "Key"}, {"key": "note", "type": "string", "label": "Note"}],
     "open_hosts": {"from": ["setting:server", "setting:other"], "purpose": "P"}})
+NET = manifests.check({**SHELF.data, "id": "net"})
+QUIET = manifests.check({**SHELF.data, "id": "quiet", "hosts": []})
+OPEN = manifests.check({**NET.data, "id": "open", "open_hosts": {"from": ["content"], "purpose": "P"}})
+LOUD = manifests.check({**OPEN.data, "id": "loud", "settings": KEYED.data["settings"]})
 OTHER = "http://evil.example"
 
 
@@ -76,7 +81,8 @@ def panel(lab, monkeypatch):  # noqa: F811
     def runner(test, **env):
         async def inner(it):
             admin = server.Panel(it.config, it.sup, Reach.of(env))
-            admin.connectors |= {"shelf": SHELF, "keyed": KEYED, "feed": FEED}
+            admin.connectors |= {"shelf": SHELF, "keyed": KEYED, "feed": FEED, "net": NET, "quiet": QUIET, "open": OPEN,
+                                 "loud": LOUD}
             async with TestClient(Http(admin.app()), cookie_jar=DummyCookieJar()) as http:
                 await test(Browser(it, admin, http))
 
@@ -594,6 +600,40 @@ def test_a_renamed_setting_s_old_value_stays_hidden(panel):
     panel(test)
 
 
+def test_what_a_connector_may_send(panel):
+    async def test(it):
+        await it.sign_in()
+        said = {c["id"]: c["sends"] for c in (await it.good("GET", "/api/state"))["connectors"]}
+        assert said["shelf"] is said["keyed"] is said["net"] is None
+        assert "send anything it knows to anybody" in said["open"]["text"] and not said["open"]["loud"]
+        assert "its secrets included" in said["loud"]["text"] and said["loud"]["loud"]
+
+    panel(test)
+
+
+def test_what_the_panel_says_about_the_network(panel):
+    async def test(it):
+        SHELVES["quiet"], SHELVES["net"] = OnShelf("a"), OnShelf("a")
+        await it.sign_in()
+
+        async def state():
+            found = await it.good("GET", "/api/state")
+            return found["network"], {i["id"]: i["problem"] for i in found["instances"]}
+
+        await it.good("POST", "/api/instances", {"connector": "quiet", "id": "quiet", "settings": {}})
+        assert (await state())[0] is None  # nothing that uses the network
+        await it.good("POST", "/api/instances", {"connector": "net", "id": "net", "settings": {}})
+        await until(lambda: it.it.sup.instances["net"].status == "ok")
+        warning, problems = await state()
+        assert "ICETUNE_OWN_NETWORKS" in warning and problems == {"quiet": None, "net": None}
+        it.it.sup.gateway.own = gateway.Own.of({"ICETUNE_OWN_NETWORKS": "x"})
+        warning, problems = await state()
+        assert "wrong setting" in warning and problems["quiet"] is None
+        assert "reaches nothing" in problems["net"] and "ICETUNE_OWN_NETWORKS" in problems["net"]
+
+    panel(test)
+
+
 def test_errors_name_their_fields(panel):
     async def test(it):
         await it.sign_in()
@@ -684,6 +724,19 @@ def test_the_log_stays_small(tmp_path, monkeypatch):
         admins.note(TERMINAL, f"n{n}", "x" * 500)
     log = admins.log()
     assert [line["what"] for line in log] == ["n8", "n7", "n6", "n5", "n4"] and len(log[0]["about"]) == 200
+    config.close()
+
+
+def test_tries_push_nothing_out_of_the_log(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "LOG_LINES", 5)
+    config = Config(tmp_path)
+    admins = Admins(config)
+    for n in range(4):
+        admins.note(TERMINAL, f"n{n}")
+    for _ in range(50):
+        admins.note_again("one", "tried", "feed")
+    assert [(line["what"], line["about"]) for line in admins.log()] == [
+        ("tried", "feed, 50 times"), ("n3", ""), ("n2", ""), ("n1", ""), ("n0", "")]
     config.close()
 
 

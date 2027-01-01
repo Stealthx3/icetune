@@ -50,7 +50,8 @@ unreachable, and IceTune's log has the reason. [`EGRESS.md`](EGRESS.md) has the 
 
 - GET, HEAD and POST; at most 256 KiB sent, 2 MiB received and 15 seconds. More than 8 questions at once wait.
 - Redirects are followed, but only to the manifest's own hosts. Headers don't go along to another origin.
-- `Host`, `User-Agent` and `Accept-Encoding` are IceTune's. Of other headers, common ones and `X-…` are allowed.
+- `Host`, `User-Agent` and `Accept-Encoding` are IceTune's. Of other headers, common ones are allowed, and the
+  `X-…` headers that the manifest names under `headers`.
 - There is no cookie store: what a source sets stands in `headers`, and the connector sends it back itself.
 
 ## What IceTune checks
@@ -67,9 +68,10 @@ Every answer is untrusted:
   from a URL isn't built yet.
 - **Secrets:** IceTune removes the values of the instance's `secret` settings from log lines and error messages,
   percent-encoded ones too, and refuses a URL that holds one on an open host (only secrets of 6 characters or more). That
-  catches carelessness, not intent. A password or key inside a `url` setting counts as one: the user name and password,
-  and values in the query whose name says so and that look like a key. Other values in the query and random-looking parts of the path only stay out
-  of log lines and messages. The connector itself gets the whole address. It has to send a user name and password as an
+  catches carelessness, not intent. A user name and password inside a `url` setting count as one. Values in the query
+  (named ones from 3 characters on) and random-looking parts of the path only stay out of log lines and messages: the
+  source gave them out itself, and its entries may carry them. But a key from the query of an https address may not go to
+  an open host over http. The connector itself gets the whole address. It has to send a user name and password as an
   `Authorization` header, because IceTune refuses returned URLs that hold them.
 - **What clients see:** a `Url` may hold a key or headers, so the client API never hands one out; IceTune serves the
   audio itself.

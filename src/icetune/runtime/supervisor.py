@@ -57,8 +57,9 @@ class Instance:
         self.secrets = settings.secrets(manifest, self.settings)
         self.folder = Folder(supervisor.extensions / manifest.id)
         self.redact = urls.Redactor(settings.secrets(manifest, self.settings, possible=True))
-        self.checker = results.Checker(manifest, self.settings, self.secrets, self.log)
-        self.line = supervisor.gateway.line(manifest, self.settings, self.secrets)
+        tokens = settings.tokens(manifest, self.settings)
+        self.checker = results.Checker(manifest, self.settings, self.secrets, self.log, tokens)
+        self.line = supervisor.gateway.line(manifest, self.settings, self.secrets, tokens)
         self.channel = None
         self.title = manifest.name  # what people see; the administrator may give it another one
         self.status, self.problem, self.starts = "starting", None, 0

@@ -76,11 +76,13 @@ HIDDEN = "…"
 @dataclass(frozen=True)
 class Address:
     """A `url` setting taken apart: how it may be shown, what in it is a secret for certain, and what might be one. Each
-    stands there decoded and, if that differs, as it was written."""
+    stands there decoded and, if that differs, as it was written. `tokens` are those of the last that surely are keys,
+    but that the source itself gave out."""
 
     shown: str
     certain: tuple[str, ...] = ()
     possible: tuple[str, ...] = ()
+    tokens: tuple[str, ...] = ()
 
 
 def address(url: str) -> Address:
@@ -91,7 +93,7 @@ def address(url: str) -> Address:
         user, password = parts.username or "", parts.password or ""
     except ValueError:
         return Address(HIDDEN, (url,))
-    certain, possible = [], []
+    certain, possible, tokens = [], [], []
 
     def note(found, text, read=unquote, least=1):
         found += [form for form in dict.fromkeys((read(text), text)) if len(form) >= least]
@@ -114,8 +116,9 @@ def address(url: str) -> Address:
         name, equals, value = pair.partition("=")
         if equals:
             named = NAMED.fullmatch(unquote_plus(name))
-            sure = named and len(value) >= 8 and random(unquote_plus(value))  # not sort_key=artist
-            note(certain if sure else possible, value, unquote_plus, 1 if named else SHORT)
+            note(possible, value, unquote_plus, 3 if named else SHORT)  # a shorter one would tear every text apart
+            if named and len(value) >= 8 and random(unquote_plus(value)):  # not sort_key=artist
+                note(tokens, value, unquote_plus)
             query.append(f"{name}={HIDDEN if value else ''}")
         else:
             note(possible, pair, unquote_plus, SHORT)
@@ -123,7 +126,7 @@ def address(url: str) -> Address:
     note(possible, parts.fragment, least=SHORT)
     shown = (f"{parts.scheme}://{f'{HIDDEN}@' if login else ''}{host}{'/'.join(path)}"
              + (f"?{'&'.join(query)}" if query else "") + (f"#{HIDDEN}" if parts.fragment else ""))
-    return Address(shown, tuple(certain), tuple(possible))
+    return Address(shown, tuple(certain), tuple(possible), tuple(tokens))
 
 
 def random(piece: str) -> bool:
@@ -167,6 +170,13 @@ def secrets(manifest: Manifest, values: dict, possible: bool = False) -> list[st
             parts = address(values[key])
             found += parts.certain + (parts.possible if possible else ())
     return list(dict.fromkeys(found))
+
+
+def tokens(manifest: Manifest, values: dict) -> list[str]:
+    """Keys in the query of https addresses. The source gave them out and may name them in what it returns, but nothing
+    may send them over http."""
+    entered = [values[key] for key, shown in hidden(manifest, values).items() if shown is not None]
+    return [token for url in entered if url.lower().startswith("https:") for token in address(url).tokens]
 
 
 def moved(manifest: Manifest, before: dict, after: dict, entered=()) -> list[str]:

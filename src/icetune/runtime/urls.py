@@ -87,8 +87,9 @@ def split(url: str) -> Address:
     return Address(parts.scheme, parts.hostname, port, parts.path or "/", parts.query)
 
 
-def check(manifest: Manifest, url, settings: dict, secrets: list[str]) -> bool:
-    """Raises UrlError, or returns whether the connector's own headers may go with the request."""
+def check(manifest: Manifest, url, settings: dict, secrets: list[str], tokens=()) -> bool:
+    """Raises UrlError, or returns whether the connector's own headers may go with the request. `tokens` may go to an
+    open host too, but over https only."""
     if not isinstance(url, str) or not 1 <= len(url) <= 4096 or not re.fullmatch(r"[\x21-\x7e]+", url) or "\\" in url:
         raise UrlError("not an address")
     try:
@@ -117,7 +118,7 @@ def check(manifest: Manifest, url, settings: dict, secrets: list[str]) -> bool:
     opened = manifest.open_hosts
     if not opened or not opened.content or not fits(opened, scheme, port):
         raise UrlError("is outside what the manifest declares")
-    if any(holds(url, secret) for secret in secrets):
+    if any(holds(url, secret) for secret in (*secrets, *(tokens if scheme == "http" else ()))):
         raise UrlError("holds one of the instance's secrets")
     return False
 

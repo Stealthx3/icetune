@@ -172,3 +172,11 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   the home; and a warning that doesn't apply teaches people to ignore warnings
 - **2027-01-01** · decision · session (owner may veto) · Connectors may send only known headers and `X-…` ones — _why:_ the
   security reading asks for a list of what is allowed; a source that needs another gets it added
+- **2027-01-01** · decision · coordinating session (owner may veto) · A manifest names the `X-…` headers its connector sends, and
+  any other is refused. Replaces "known headers and `X-…` ones" — _why:_ there is no end to the names that mislead a server
+  behind a proxy, and a short list of what is needed can be read before adding a connector
+- **2027-01-01** · decision · session (owner may veto) · One instance gets at most 16 of the 32 connections to one address and 2 of
+  the 4 places for pictures — _why:_ it can't stop the others, and has still twice as many as questions at once
+- **2027-01-01** · decision · coordinating session (owner may veto) · Values from the query of an address in the settings never
+  make IceTune refuse a returned address, except a key of an https address on an http one. Replaces "only if its name and its
+  look say that it is a secret" — _why:_ the source gave out that token itself, and its entries carry it

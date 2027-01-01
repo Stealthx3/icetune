@@ -24,6 +24,7 @@ from icetune.sdk import serve
 ODD = manifests.check({
     "manifest": 0, "id": "odd", "name": "Odd", "version": "1.0.0", "kind": "code", "entry": "lab:Odd", "api": "0.1",
     "capabilities": ["search", "resolve", "live"], "content": ["track"], "license": "MIT",
+    "headers": ["X-Key"],
     "settings": [{"key": "token", "type": "secret", "label": "Token"}, {"key": "mode", "type": "string", "label": "M"}],
     "hosts": [{"host": "api.example.org", "purpose": "P"}],
     "open_hosts": {"from": ["content"], "schemes": ["https", "http"], "ports": "any", "purpose": "P"},

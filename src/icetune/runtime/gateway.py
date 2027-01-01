@@ -36,7 +36,8 @@ READ_AHEAD = 64 * 1024  # of one answer, before it is asked for
 MAX_HEADERS, MAX_HEADER, MAX_HEADER_BYTES = 100, 8190, 32 * 1024  # of an answer: how many, each, and all together
 CONNECT = 5  # seconds for one round over the addresses of a name
 MAX_ADDRESSES = 3  # of one name. aiohttp tries them again with one fewer each time, so this makes 6 connections at most
-MAX_CONNECTIONS = 32  # to one address at once, from all instances together
+MAX_CONNECTIONS, SHARE = 32, 16  # to one address at once: from all instances together, and from one
+IDLE = 15  # seconds that a connection is kept for the next request. It counts as one of these meanwhile
 LOOKUP, LOOKUPS = 5, 2  # seconds for a name, and names looked up at once for each instance
 
 FETCH_TIME, MAX_FETCHES = 15, 64  # seconds in all; at once for IceTune. Each instance has channel.MAX_ASKS of its own
@@ -45,14 +46,16 @@ MAX_SENT, MAX_FETCHED = 256 * 1024, 2 * 1024 * 1024
 FIRST_BYTE = 25  # as in the client API
 SILENCE = 30
 SLOWEST, WINDOW = 500, 30  # bytes a second, over so many seconds of waiting for the source
-PICTURE_TIME, MAX_PICTURES, MAX_PICTURE = 20, 4, 10 * 1024 * 1024
+PICTURE_TIME, MAX_PICTURE = 20, 10 * 1024 * 1024
+MAX_PICTURES, PICTURES = 4, 2  # at once: for IceTune, and for one instance
 
 OWN_EVERY, OWN_RETRY = 300, 30  # seconds until the home's name is looked up again, and after a failure
 UNREACHABLE = "the address can't be reached"
-UNSET = ("IceTune doesn't know your home's public address. A hostile source could make it open what your router shows "
-         "there, such as its own sign-in page or a forwarded port. Put that address, or a DynDNS name that leads to "
-         "it, into ICETUNE_OWN_NETWORKS (docs/EGRESS.md). If it changes and has no name, this stays possible; then "
-         "make sure that your router shows nothing there.")
+CUT_OFF = "IceTune can't use the network until its administrator has put a setting right; the panel says which"
+UNKNOWN = ("IceTune doesn't know your home's public address. A hostile source could make it open what your router "
+           "shows there, such as its own sign-in page or a forwarded port. {} (docs/EGRESS.md). If the address changes "
+           "and has no name, this stays possible; then make sure that your router shows nothing there.")
+UNSET = UNKNOWN.format("Put that address, or a DynDNS name that leads to it, into ICETUNE_OWN_NETWORKS")
 WRONG = "wrong setting: ICETUNE_OWN_NETWORKS: must be {}. Until it is right, connectors reach nothing."
 
 
@@ -63,6 +66,18 @@ class GatewayError(Exception):
     def __init__(self, reason: str, text: str = UNREACHABLE):
         super().__init__(text)
         self.reason = reason
+
+
+class Told(OSError):
+    """An error of IceTune's own making, whose text names hosts and IP addresses at most."""
+
+
+def broken(err: Exception, host: str) -> str:
+    """For the log. aiohttp's own texts may hold the whole address, with a token that the connector got when it signed
+    in and that IceTune can't know."""
+    cause = getattr(err, "os_error", err)
+    kind = type(err).__name__
+    return f"{kind} at {host}: {cause.strerror}" if isinstance(cause, Told) else f"{kind} at {host}"
 
 
 # Names
@@ -82,7 +97,7 @@ async def look_up(ask, name: str, places: asyncio.Semaphore) -> list[str]:
             await places.acquire()
             return await asyncio.shield(in_thread(ask, name, places.release))
     except TimeoutError:
-        raise OSError(errno.ETIMEDOUT, f"no answer about {name} from the name server") from None
+        raise Told(errno.ETIMEDOUT, f"no answer about {name} from the name server") from None
 
 
 def in_thread(work, name: str, done) -> asyncio.Future:
@@ -92,7 +107,7 @@ def in_thread(work, name: str, done) -> asyncio.Future:
     def settle(result, err):
         done()
         if err:
-            future.set_exception(OSError(errno.ENOENT, f"{name}: {err}"))
+            future.set_exception(Told(errno.ENOENT, f"{name}: {err}"))
             future.exception()  # seen, even if nobody waits for it any more
         else:
             future.set_result(result)
@@ -109,7 +124,7 @@ def in_thread(work, name: str, done) -> asyncio.Future:
         threading.Thread(target=run, name="lookup", daemon=True).start()
     except RuntimeError:
         done()
-        raise OSError(errno.EAGAIN, "no thread left for a lookup") from None
+        raise Told(errno.EAGAIN, "no thread left for a lookup") from None
     return future
 
 
@@ -138,7 +153,7 @@ class Own:
         self.networks, self.names, self.problem = list(networks), list(names), problem
         self.ask, self.connected = ask, connected
         self.found = {}  # name: its addresses, the ones before, too
-        self.near, self.next = [], 0.0
+        self.near, self.next, self.unread = [], 0.0, None
         self.places, self.lock = asyncio.Semaphore(LOOKUPS), asyncio.Lock()
 
     @classmethod
@@ -155,31 +170,54 @@ class Own:
             return cls(problem=WRONG.format("your networks, not every address"), **more)
         return cls(networks, names, **more)
 
-    def warning(self) -> str | None:
-        """For the administrator."""
-        if self.problem:
-            return self.problem
-        if missing := [name for name in self.names if name not in self.found]:
+    def cut_off(self) -> str | None:
+        """Why connectors reach nothing at all, for the administrator."""
+        if self.problem or self.unread:
+            return self.problem or self.unread
+        missing = [name for name in self.names if name not in self.found]
+        if missing and self.next:
             return (f"ICETUNE_OWN_NETWORKS: {missing[0]} has no address right now. Until it has one, connectors reach "
-                    "nothing.") if self.next else None
-        return None if self.networks or self.names else UNSET
+                    "nothing.")
+        return None
+
+    def warning(self) -> str | None:
+        """For the administrator: that, or why the home isn't protected yet. Only a public IPv4 address protects it."""
+        if why := self.cut_off():
+            return why
+        led = {name: self.found[name][0] for name in self.names if name in self.found}
+        if (any(network.version == 4 and urls.public(network.network_address) for network in self.networks)
+                or any(urls.public(address) for addresses in led.values() for address in addresses)):
+            return None
+        if not self.networks and not self.names:
+            return UNSET
+        for name in self.names:
+            if name not in led:
+                return UNKNOWN.format(f"It hasn't looked up {name} yet, and does so with the first request")
+            return UNKNOWN.format(
+                f"ICETUNE_OWN_NETWORKS has no public IPv4 address: {name} leads to {', '.join(map(str, led[name]))}. "
+                "Your own name server may answer that only at home; add the public address, or a name that it doesn't "
+                "know")
+        return UNKNOWN.format("ICETUNE_OWN_NETWORKS has no public IPv4 address. Add yours, or a DynDNS name that leads "
+                              "to it")
 
     async def refresh(self):
         """Before every request. Raises GatewayError while it isn't known what must not be reached."""
         if self.problem:
-            raise GatewayError(self.problem)
+            raise GatewayError(self.problem, CUT_OFF)
         async with self.lock:
             if time.monotonic() >= self.next:
                 try:
                     self.near = self.connected()
+                    self.unread = None
                 except (OSError, ValueError) as err:
-                    raise GatewayError(f"can't read IceTune's own networks: {err}") from None
+                    self.unread = f"IceTune can't read its own networks, so connectors reach nothing: {err}"
+                    raise GatewayError(self.unread, CUT_OFF) from None
                 answers = await asyncio.gather(*(look_up(self.ask, name, self.places) for name in self.names),
                                                return_exceptions=True)
                 failed = False
                 for name, answer in zip(self.names, answers, strict=True):
                     if isinstance(answer, OSError):
-                        logger.warning("ICETUNE_OWN_NETWORKS: %s", answer)
+                        logger.warning("ICETUNE_OWN_NETWORKS: %s", answer.strerror)
                         failed = True
                     elif isinstance(answer, BaseException):
                         raise answer
@@ -188,7 +226,7 @@ class Own:
                         self.found[name] = (new, self.found.get(name, (new,))[0])
                 self.next = time.monotonic() + (OWN_RETRY if failed else OWN_EVERY)
         if missing := [name for name in self.names if name not in self.found]:
-            raise GatewayError(f"ICETUNE_OWN_NETWORKS: {missing[0]} has no address yet")
+            raise GatewayError(f"ICETUNE_OWN_NETWORKS: {missing[0]} has no address yet", CUT_OFF)
 
     def holds(self, address) -> bool:
         return (any(address in network for network in [*self.near, *self.networks])
@@ -204,7 +242,7 @@ class Gateway:
     def __init__(self, own: Own | None = None, ask=lookup):
         self.own, self.ask = own or Own(), ask
         self.fetches, self.pictures = asyncio.Semaphore(MAX_FETCHES), asyncio.Semaphore(MAX_PICTURES)
-        self.sockets = []  # (address, socket) of every connection
+        self.sockets = []  # (address, line, socket) of every connection
 
     @functools.cached_property
     def tls(self) -> ssl.SSLContext:
@@ -212,8 +250,8 @@ class Gateway:
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         return context
 
-    def line(self, manifest: Manifest, settings: dict, secrets: list[str]) -> "Line":
-        return Line(self, manifest, settings, secrets)
+    def line(self, manifest: Manifest, settings: dict, secrets: list[str], tokens=()) -> "Line":
+        return Line(self, manifest, settings, secrets, tokens)
 
     def permitted(self, address: str, port: int) -> bool:
         """IPv6 is off: a home's prefix is public and changes, and a provider's own way of carrying IPv4 inside IPv6
@@ -229,16 +267,17 @@ class Gateway:
         """Of a name's addresses. Dropping the others is enough, because the connection goes to one of these."""
         return [address for address in addresses if self.permitted(address, port)][:MAX_ADDRESSES]
 
-    def socket(self, info) -> socket.socket:
+    def socket(self, info, line) -> socket.socket:
         """aiohttp calls this with the address it is about to connect to, also for one written as numbers."""
         family, kind, protocol, _, (address, port, *_) = info
         if family != socket.AF_INET or not self.permitted(address, port):
-            raise PermissionError(errno.EPERM, f"{address} port {port} must not be reached")
-        self.sockets = [(at, s) for at, s in self.sockets if s.fileno() >= 0]
-        if sum(at == address for at, _ in self.sockets) >= MAX_CONNECTIONS:
-            raise OSError(errno.EAGAIN, f"{MAX_CONNECTIONS} connections to {address} are open")
+            raise Told(errno.EPERM, f"{address} port {port} must not be reached")
+        self.sockets = [entry for entry in self.sockets if entry[2].fileno() >= 0]
+        of = [owner for at, owner, _ in self.sockets if at == address]
+        if len(of) >= MAX_CONNECTIONS or of.count(line) >= SHARE:
+            raise Told(errno.EAGAIN, f"{len(of)} connections to {address} are open, {of.count(line)} of this connector")
         made = socket.socket(family, kind, protocol)
-        self.sockets.append((address, made))
+        self.sockets.append((address, line, made))
         return made
 
 
@@ -252,14 +291,14 @@ class Wish:
     body: bytes | None
 
     @classmethod
-    def of(cls, args) -> "Wish":
+    def of(cls, args, named=()) -> "Wish":
         def unfit(text):
             return GatewayError(text, text)
 
         if not isinstance(args, dict) or args.get("method") not in METHODS:
             raise unfit(f"the method must be one of {', '.join(METHODS)}")
         try:
-            headers = results.headers(args.get("headers"))
+            headers = results.headers(args.get("headers"), named)
         except results.ResultError as err:
             raise unfit(str(err)) from None
         body = args.get("body")
@@ -278,17 +317,19 @@ class Wish:
 class Line(AbstractResolver):
     """One instance's way out: its own connections, its own lookups, and what its manifest declares."""
 
-    def __init__(self, gateway: Gateway, manifest: Manifest, settings: dict, secrets: list[str]):
-        self.gateway, self.manifest, self.settings, self.secrets = gateway, manifest, settings, secrets
-        self.places = asyncio.Semaphore(LOOKUPS)
+    def __init__(self, gateway: Gateway, manifest: Manifest, settings: dict, secrets: list[str], tokens=()):
+        self.gateway, self.manifest, self.settings = gateway, manifest, settings
+        self.secrets, self.tokens = secrets, tokens
+        self.places, self.pictures = asyncio.Semaphore(LOOKUPS), asyncio.Semaphore(PICTURES)
         self.client = None
 
     def session(self) -> aiohttp.ClientSession:
         if not self.client:
             self.client = aiohttp.ClientSession(
                 connector=aiohttp.TCPConnector(
-                    resolver=self, use_dns_cache=False, family=socket.AF_INET, socket_factory=self.gateway.socket,
-                    ssl=self.gateway.tls, happy_eyeballs_delay=None, limit=0, keepalive_timeout=60),
+                    resolver=self, use_dns_cache=False, family=socket.AF_INET, ssl=self.gateway.tls,
+                    socket_factory=lambda info: self.gateway.socket(info, self), happy_eyeballs_delay=None, limit=0,
+                    keepalive_timeout=IDLE),
                 cookie_jar=aiohttp.DummyCookieJar(), trust_env=False, read_bufsize=READ_AHEAD,
                 max_line_size=MAX_HEADER, max_field_size=MAX_HEADER, max_headers=MAX_HEADERS,
                 timeout=aiohttp.ClientTimeout(total=None, sock_connect=CONNECT))
@@ -304,14 +345,14 @@ class Line(AbstractResolver):
         good = self.gateway.passing(found, port)
         if not good:
             led = ", ".join(found[:5]) or "no address"
-            raise PermissionError(errno.EPERM, f"{host} leads to {led}, which must not be reached")
+            raise Told(errno.EPERM, f"{host} leads to {led}, which must not be reached")
         return [{"hostname": host, "host": address, "port": port, "family": socket.AF_INET, "proto": 0,
                  "flags": socket.AI_NUMERICHOST} for address in good]
 
     def _check(self, url, content: bool) -> tuple[urls.Address, bool]:
         """The address taken apart, and whether the connector may send headers there."""
         try:
-            own = urls.check(self.manifest, url, self.settings, self.secrets)
+            own = urls.check(self.manifest, url, self.settings, self.secrets, self.tokens)
         except urls.UrlError as err:
             raise GatewayError(f"the address {err}") from None
         if not own and not content:
@@ -332,7 +373,10 @@ class Line(AbstractResolver):
             if response.status not in REDIRECTS or location is None:
                 return response, url
             response.close()
-            url = urljoin(url, location)
+            try:
+                url = urljoin(url, location)
+            except ValueError:
+                raise GatewayError(f"a redirect from {at.host} to something that is no address") from None
             before, (at, _) = at, self._check(url, content)
             opened = self.manifest.open_hosts
             plain = content and opened and "http" in opened.schemes
@@ -352,14 +396,14 @@ class Line(AbstractResolver):
         port = None if at.port == urls.DEFAULT_PORTS[at.scheme] else at.port
         if ":" in at.host:
             raise GatewayError("IPv6 addresses must not be reached")
-        address = URL.build(scheme=at.scheme, host=at.host, port=port, path=at.path, query_string=at.query,
-                            encoded=True)
         try:
+            address = URL.build(scheme=at.scheme, host=at.host, port=port, path=at.path, query_string=at.query,
+                                encoded=True)
             response = await self.session().request(
                 method, address, headers={"User-Agent": AGENT, "Accept-Encoding": "gzip, deflate"} | headers, data=body,
                 allow_redirects=False, auto_decompress=unpack)
         except Exception as err:  # some of aiohttp's own checks fail with errors of any kind
-            raise GatewayError(f"{type(err).__name__}: {err}") from None
+            raise GatewayError(broken(err, at.host)) from None
         if sum(len(name) + len(value) for name, value in response.raw_headers) > MAX_HEADER_BYTES:
             response.close()
             raise GatewayError(f"the answer's headers are over {MAX_HEADER_BYTES // 1024} KiB")
@@ -367,7 +411,7 @@ class Line(AbstractResolver):
 
     async def fetch(self, args, piece) -> dict:
         """A connector's request. The body goes to `piece` as it arrives, so that IceTune never holds much of it."""
-        wish, response = Wish.of(args), None
+        wish, response = Wish.of(args, self.manifest.headers), None
         try:
             async with asyncio.timeout(FETCH_TIME), self.gateway.fetches:
                 response, url = await self._open(wish.method, wish.url, wish.headers, wish.body, False, {})
@@ -387,7 +431,7 @@ class Line(AbstractResolver):
             text = f"no whole answer within {FETCH_TIME} seconds"
             raise GatewayError(text, text if response else UNREACHABLE) from None
         except (aiohttp.ClientError, OSError) as err:
-            raise GatewayError(f"{type(err).__name__}: {err}", "the answer broke off") from None
+            raise GatewayError(broken(err, response.url.host if response else "?"), "the answer broke off") from None
         finally:
             if response:
                 response.close()  # one that wasn't read to its end can't be used again
@@ -407,7 +451,7 @@ class Line(AbstractResolver):
 
     async def picture(self, url: str, headers: dict) -> bytes:
         try:
-            async with asyncio.timeout(PICTURE_TIME), self.gateway.pictures:
+            async with asyncio.timeout(PICTURE_TIME), self.pictures, self.gateway.pictures:
                 with contextlib.closing(await self.content(url, headers)) as found:
                     if found.status != 200:
                         raise GatewayError(f"the source answered {found.status}", "there is no picture")
@@ -440,7 +484,7 @@ class Content:
             except TimeoutError:
                 raise GatewayError(f"nothing came for {SILENCE} seconds", "the source went silent") from None
             except (aiohttp.ClientError, OSError) as err:
-                raise GatewayError(f"{type(err).__name__}: {err}", "the source broke off") from None
+                raise GatewayError(broken(err, self.response.url.host), "the source broke off") from None
             if not piece:
                 return
             got, waited = got + len(piece), waited + loop.time() - began

@@ -28,7 +28,7 @@ PRIVATE = "10.0.0.5"  # pii-scan: allow (a private address that must be refused)
 BOTH = ["https", "http"]
 MANIFEST = manifests.check({
     "manifest": 0, "id": "odd", "name": "Odd", "version": "1.0.0", "kind": "code", "entry": "a:B", "api": "0.1",
-    "capabilities": ["search", "resolve"], "content": ["track"], "license": "MIT",
+    "capabilities": ["search", "resolve"], "content": ["track"], "license": "MIT", "headers": ["X-Key", "X-A"],
     "hosts": [{"host": h, "schemes": BOTH, "purpose": "P"} for h in ("api.example.org", "two.example.org")],
     "settings": [{"key": "feed", "type": "url", "label": "F"}],
     "open_hosts": {"from": ["content", "setting:feed"], "schemes": BOTH, "ports": "any", "purpose": "P"}})
@@ -211,7 +211,7 @@ def test_a_name_that_leads_to_a_refused_address(world, address):
 def test_the_lookup_refuses_alone(world, address):
     async def test(it):
         it.names["api.example.org"] = [address]
-        it.gateway.socket = lambda info: socket.socket(*info[:3])
+        it.gateway.socket = lambda info, line: socket.socket(*info[:3])
         await it.refused(match="must not be reached")
         assert not it.connects
 
@@ -505,16 +505,107 @@ def test_connections_to_one_address_have_a_total(world, monkeypatch):
         for one in open_ones:
             one.close()
 
-    async def live(writer):
-        writer.write(b"HTTP/1.1 200 OK\r\n\r\nx")
-        await writer.drain()
-        await asyncio.sleep(20)
-
     async def with_live(it):
         it.pages["/live"] = live
         await test(it)
 
     world(with_live)
+
+
+async def live(writer):
+    writer.write(b"HTTP/1.1 200 OK\r\n\r\nx")
+    await writer.drain()
+    await asyncio.sleep(20)
+
+
+@pytest.mark.parametrize("share, fine", [(gateway.SHARE, True), (gateway.MAX_CONNECTIONS, False)])
+def test_one_instance_can_t_take_every_connection(world, monkeypatch, share, fine):
+    """The second case is the control: without a share of its own, one does."""
+    monkeypatch.setattr(gateway, "SHARE", share)
+
+    async def test(it):
+        it.pages["/live"] = live
+        greedy, opened = it.line(), []
+        with pytest.raises(GatewayError) as caught:
+            for _ in range(gateway.MAX_CONNECTIONS + 1):
+                opened.append(await greedy.content("http://radio.example.com/live", {}))
+        assert "connections to" in caught.value.reason and len(opened) == share > 8  # a connector's questions at once
+        if fine:
+            assert (await it.fetch())[1] == b"hello"  # another instance, and the same address
+        else:
+            await it.refused(match="connections to")
+        for one in opened:
+            one.close()
+
+    world(test)
+
+
+def test_one_instance_can_t_take_every_picture_s_place(world):
+    async def test(it):
+        it.pages |= {"/live": live, "/p": answer(b"picture")}
+        greedy = it.line()
+        waiting = [asyncio.create_task(greedy.picture("http://radio.example.com/live", {})) for _ in range(6)]
+        await asyncio.sleep(0.2)
+        async with asyncio.timeout(3):
+            assert await it.lines[0].picture("http://two.example.org/p", {}) == b"picture"
+        for task in waiting:
+            task.cancel()
+        await asyncio.gather(*waiting, return_exceptions=True)
+        assert it.gateway.pictures._value == gateway.MAX_PICTURES
+
+    world(test)
+
+
+def test_places_and_connections_are_given_back(world, monkeypatch):
+    for name in ("FETCH_TIME", "FIRST_BYTE", "PICTURE_TIME"):
+        monkeypatch.setattr(gateway, name, 0.3)
+
+    async def silent(_writer):
+        await asyncio.sleep(3)
+
+    async def test(it):
+        it.pages |= {"/silent": silent, "/live": live}
+        line = it.lines[0]
+        tries = [it.fetch(API + "/silent"), it.fetch(API + "/live"), line.content(API + "/silent", {}),
+                 line.picture(API + "/silent", {}), line.picture(API + "/live", {})]
+        assert all(isinstance(e, GatewayError) for e in await asyncio.gather(*tries, return_exceptions=True))
+        given_up = asyncio.create_task(it.fetch(API + "/silent"))
+        await asyncio.sleep(0.1)
+        given_up.cancel()
+        await asyncio.gather(given_up, return_exceptions=True)
+        assert it.gateway.fetches._value == gateway.MAX_FETCHES and it.gateway.pictures._value == gateway.MAX_PICTURES
+        await until(lambda: all(entry[-1].fileno() < 0 for entry in it.gateway.sockets), 2)
+        assert len(it.connects) == 6
+
+    world(test)
+
+
+def test_an_address_never_reaches_the_log(world):
+    """It may hold a token that the connector got when it signed in, which IceTune can't know."""
+    async def nonsense(writer):
+        writer.write(b"nonsense\r\n\r\n")
+
+    async def test(it):
+        it.pages |= {"/t0ken?k=s3ssion": nonsense, "/to": to("http://api.example.org/t0ken?k=s3ssion")}
+        url = API + "/t0ken?k=s3ssion"
+        for ask in (it.fetch(url), it.fetch(API + "/to"), it.lines[0].content(url, {}), it.lines[0].picture(url, {})):
+            with pytest.raises(GatewayError) as caught:
+                await ask
+            said = f"{caught.value.reason} {caught.value}"
+            assert "t0ken" not in said and "s3ssion" not in said and "api.example.org" in said
+
+    world(test)
+
+
+@pytest.mark.parametrize("place", ["http://[", "http://[::1", "http://a]b/", "//[x]/", "http://two.example.org:x/"])
+def test_a_redirect_to_nonsense(world, place):
+    async def test(it):
+        it.pages["/r"] = to(place)
+        for ask in (it.fetch(API + "/r"), it.lines[0].content(API + "/r", {}), it.lines[0].picture(API + "/r", {})):
+            with pytest.raises(GatewayError):
+                await ask
+
+    world(test)
 
 
 def test_the_surroundings_change_nothing(world, monkeypatch, tmp_path):
@@ -634,17 +725,37 @@ def test_the_setting(world):
     def own(text):
         return Own.of({"ICETUNE_OWN_NETWORKS": text}, connected=list)
 
-    assert own("").warning() == gateway.UNSET and "DynDNS" in gateway.UNSET
+    assert own("").warning() == gateway.UNSET and "DynDNS" in gateway.UNSET and own("").cut_off() is None
     assert own(f"{HOME}, {NEAR} 2001:db8::/56 home.example.org").warning() is None  # pii-scan: allow (documentation)
     for bad in ("x", "https://home.example.org", "0.0.0.0/0", "11.0.0.300",  # pii-scan: allow (wrong)
                 "::/0"):
-        assert "wrong setting" in own(bad).warning()
+        assert "wrong setting" in own(bad).warning() == own(bad).cut_off()
 
     async def test(it):
-        await it.refused(match="wrong setting")
+        await it.refused(match="wrong setting", text=gateway.CUT_OFF)
         assert not it.connects and not it.asked
 
     world(test, own("x"))
+
+
+@pytest.mark.parametrize("setting, answer, known", [
+    (HOME, None, True), (f"192.168.1.0/24 {HOME}", None, True),  # pii-scan: allow (any home's)
+    ("192.168.1.0/24", None, False), ("2001:db8::/56", None, False),  # pii-scan: allow (any home's; documentation)
+    ("home.example.org", HOME, True), ("home.example.org", "192.168.1.5", False),  # pii-scan: allow (any home's)
+    (f"home.example.org {HOME}", "192.168.1.5", True),  # pii-scan: allow (any home's)
+])
+def test_only_a_public_address_ends_the_warning(setting, answer, known):
+    async def test():
+        own = Own.of({"ICETUNE_OWN_NETWORKS": setting}, ask=lambda name: [answer], connected=list)
+        if own.names:
+            assert known == bool(own.networks) or "hasn't looked up" in own.warning()
+        await own.refresh()
+        warning = own.warning()
+        assert (warning is None) == known, warning
+        if not known:
+            assert "no public IPv4 address" in warning and "router" in warning
+
+    asyncio.run(test())
 
 
 def test_the_home_s_name(world, caplog):
@@ -657,10 +768,10 @@ def test_the_home_s_name(world, caplog):
 
     async def test(it):
         own = it.gateway.own
-        await it.refused(match="has no address yet")
+        await it.refused(match="has no address yet", text=gateway.CUT_OFF)
         assert "has no address right now" in own.warning() and not it.connects
         answers["home.example.org"] = [WEB]
-        await it.refused(match="has no address yet")  # asked again only after a while
+        await it.refused(match="has no address yet", text=gateway.CUT_OFF)  # asked again only after a while
         own.next = 0
         await it.refused(match="must not be reached")
         assert own.warning() is None
@@ -717,7 +828,26 @@ def test_a_connector_s_question(run, caplog):  # noqa: F811
 
     run(test)
     assert f"a request failed: {PRIVATE} must not be reached; [secret]" in caplog.text
-    assert "a fault in IceTune: ZeroDivisionError: [secret]" in caplog.text
+    assert "a fault in IceTune: ZeroDivisionError in send, line" in caplog.text
+
+
+def test_a_connector_that_ends_in_the_middle_of_a_request(run):  # noqa: F811
+    async def test(sup, _):
+        it, ended = await odd(sup), []
+
+        async def send(*_):
+            try:
+                await asyncio.sleep(3600)
+            finally:
+                ended.append(True)
+
+        it.line._send = send
+        with pytest.raises(CallError):
+            await it.search("fetch and break the protocol", [], 5)
+        await until(lambda: ended)
+        assert sup.gateway.fetches._value == gateway.MAX_FETCHES
+
+    run(test)
 
 
 def test_only_the_gateway_opens_connections():

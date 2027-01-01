@@ -5,6 +5,7 @@ import asyncio
 import base64
 import contextlib
 import itertools
+import traceback
 
 from icetune.runner import wire
 from icetune.runtime.files import FileError, Folder
@@ -173,7 +174,8 @@ class Channel:
             self.log(f"a request failed: {err.reason}")
             return {"error": str(err)}
         except Exception as err:  # without any answer, the connector would wait for good
-            self.log(f"a request failed: a fault in IceTune: {type(err).__name__}: {err}")
+            at = traceback.extract_tb(err.__traceback__)[-1]  # its text may hold the whole address
+            self.log(f"a request failed: a fault in IceTune: {type(err).__name__} in {at.name}, line {at.lineno}")
             return {"error": UNREACHABLE}
 
     async def _answer(self, number, what, args):

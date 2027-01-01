@@ -115,6 +115,13 @@
         "purpose": { "type": "string", "minLength": 1, "maxLength": 120 }
       }
     },
+    "headers": {
+      "description": "The X-… request headers the connector needs to send to its own hosts, such as X-Api-Key. Any other one is refused. Common headers such as Authorization need no entry.",
+      "type": "array",
+      "maxItems": 10,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[Xx]-[A-Za-z0-9-]{1,62}$" }
+    },
     "limits": {
       "description": "The source's published limits. requests: token buckets the gateway enforces. caps: counted allowances shown as quota use, refused once spent.",
       "type": "object",
