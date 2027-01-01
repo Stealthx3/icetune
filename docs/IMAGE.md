@@ -9,7 +9,8 @@ is the reference set-up. No image is published yet.
 docker compose build
 ```
 
-Write the fixture provider's test files, add it, and make a token, which is shown once:
+Write the fixture provider's test files, add it, and make a token, which is shown once. The last two also work on the
+[admin panel](ADMIN.md):
 
 ```bash
 docker compose run --rm --no-deps icetune python -m icetune.connectors.fixture.library /extensions/fixture/fixtures
@@ -120,5 +121,6 @@ included if their licence is copyleft or isn't named.
 ## Test
 
 `tests/image/run.sh` builds the image, starts `compose.yaml`, lists, resolves and plays the fixture provider through the
-real runner, compares the notice with the packages, stops and starts the runner, opens its container in eleven ways
-that it has to refuse, and starts everything again from its volumes. CI runs it on both architectures; nothing is pushed.
+real runner, and uses the admin panel in Chrome (on x86_64, with pictures kept as the artifact `panel`). It compares the
+notice with the packages, stops and starts the runner, opens its container in eleven ways that it has to refuse, and
+starts everything again from its volumes. CI runs it on both architectures; nothing is pushed.

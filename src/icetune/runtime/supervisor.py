@@ -294,6 +294,18 @@ class Supervisor:
         instance.task = asyncio.create_task(instance.run())
         return instance
 
+    async def replace(self, name: str, manifest: Manifest, values: dict, title: str):
+        """Start an instance again with other settings. It keeps its place, and is never missing meanwhile, which would
+        look as if it had been removed. Raises SettingsError before anything changes."""
+        old, new = self.instances.get(name), Instance(self, name, manifest, values, None)
+        new.title = title
+        self.instances[name] = new
+        try:
+            if old:
+                await old.stop()
+        finally:
+            new.task = asyncio.create_task(new.run())
+
     def add_unable(self, name: str, connector: str, manifest: Manifest | None, title: str, problem: str):
         """Keep an instance in the list that can't be started until IceTune starts again."""
         self.instances[name] = Unable(self, name, connector, manifest, title, problem)

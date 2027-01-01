@@ -35,6 +35,7 @@ Planned for F1:
 ## Documentation
 
 - [Container image](docs/IMAGE.md): build it, start it, what is in it
+- [Admin panel](docs/ADMIN.md): sign in, open it to your home network
 - [Plan](docs/PLAN.md)
 - [Decision & action log](docs/DECISIONS.md)
 - [Changelog](docs/CHANGELOG.md)

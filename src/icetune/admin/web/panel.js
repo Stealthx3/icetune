@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The panel's page. Everything it shows goes in as text, never as HTML.
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const SCOPES = {
+  catalogue: "Search and browse", stream: "Play", download: "Download (not built yet)",
+  record: "Record (not built yet)", import: "Import playlists (not built yet)",
+};
+const EVERY = 5000;
+const KEY = "icetune-key";
+const GONE = "IceTune can't be reached.";
+let state = null;
+let shown = {};
+
+function make(tag, attributes = {}, ...children) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) {
+    if (name === "onclick" || name === "onsubmit") element[name] = value;
+    else if (value === true) element.setAttribute(name, "");
+    else if (value !== false && value != null) element.setAttribute(name, value);
+  }
+  element.append(...children.filter((child) => child != null));
+  return element;
+}
+
+const when = (seconds) => new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
+function say(text) {
+  $("message").textContent = text || "";
+  $("message").hidden = !text;
+}
+
+async function ask(method, path, body) {
+  // Other services on this server get the cookie, too. This key stays with this port, and only both together count.
+  const key = localStorage.getItem(KEY) || "";
+  const options = { method, cache: "no-store", headers: { "X-IceTune-Key": key } };
+  if (body !== undefined) {
+    options.body = JSON.stringify(body);
+    options.headers["Content-Type"] = "application/json";
+  }
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {
+    throw new Error(GONE);
+  }
+  const answer = await response.json().catch(() => ({}));
+  if (response.status === 401) {
+    if (localStorage.getItem(KEY) === key) localStorage.removeItem(KEY);  // not one that another tab just got
+    signedOut();
+  }
+  if (!response.ok) throw new Error(answer.error || `IceTune answered ${response.status}.`);
+  return answer;
+}
+
+// Runs what a button or form does, once at a time, and shows what went wrong.
+async function act(element, work) {
+  const buttons = element.matches("button") ? [element] : [...element.querySelectorAll("button")];
+  buttons.forEach((button) => { button.disabled = true; });
+  say("");
+  try {
+    await work();
+  } catch (error) {
+    say(error.message);
+  } finally {
+    buttons.forEach((button) => { button.disabled = false; });
+  }
+}
+
+const button = (text, work, label) => make("button", {
+  type: "button", "aria-label": label, onclick: (event) => act(event.currentTarget, work),
+}, text);
+
+function signedOut() {
+  state = null;
+  shown = {};
+  for (const id of ["clients", "instances", "sessions", "log", "scopes", "instance-form", "token-value", "new-code"]) {
+    $(id).replaceChildren();
+  }
+  $("token").hidden = $("new-code").hidden = $("panel").hidden = $("sign-out").hidden = true;
+  $("version").textContent = "";
+  $("signing-in").hidden = false;
+}
+
+async function refresh(poll = false) {
+  state = await ask("GET", poll ? "/api/state?poll" : "/api/state");
+  $("signing-in").hidden = true;
+  $("panel").hidden = $("sign-out").hidden = false;
+  $("version").textContent = state.version;
+  $("warning").textContent = state.warning || "";
+  $("warning").hidden = !state.warning;
+  $("runner").hidden = state.runner === "ok";
+  part("scopes", state.scopes, showScopes);
+  part("clients", state.clients, showClients);
+  part("instances", state.instances, showInstances);
+  part("instance-form", [state.connectors, state.instances.map((it) => it.connector)], showAdding);
+  part("sessions", state.sessions.map(({ used, ...rest }) => rest), () => showSessions(state.sessions));
+  part("log", state.log, showLog);
+}
+
+// Draws a part again only when it changed, and never under a form that someone has open.
+function part(id, data, draw) {
+  const text = JSON.stringify(data);
+  const open = id === "instance-form" ? $("instance-adding").open : $(id).querySelector("form");
+  if (shown[id] === text || open) return;
+  shown[id] = text;
+  draw(data);
+}
+
+function list(id, rows, empty) {
+  $(id).replaceChildren(rows.length ? make("ul", { class: "list" }, ...rows) : make("p", { class: "quiet" }, empty));
+}
+
+// Apps
+
+function showScopes(scopes) {
+  $("scopes").replaceChildren(...scopes.map((scope) => make("label", { class: "check" },
+    make("input", { type: "checkbox", name: "scope", value: scope, checked: ["catalogue", "stream"].includes(scope) }),
+    ` ${SCOPES[scope] || scope}`)));
+}
+
+function showClients(clients) {
+  list("clients", clients.map((it) => make("li", {},
+    make("span", { class: "grow" }, make("strong", {}, it.name), " ",
+      make("span", { class: "quiet" }, it.scopes.map((scope) => (SCOPES[scope] || scope)).join(", "))),
+    button("Remove", async () => {
+      if (!confirm(`Remove ${it.name}? It can't use IceTune any more, and what it plays stops.`)) return;
+      await ask("DELETE", `/api/clients/${it.id}`);
+      await refresh();
+    }, `Remove ${it.name}`))), "No app yet.");
+}
+
+$("client-form").onsubmit = (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  act(form, async () => {
+    const name = form.elements.name.value;
+    const scopes = [...form.querySelectorAll("[name=scope]:checked")].map((box) => box.value);
+    const made = await ask("POST", "/api/clients", { name, scopes });
+    $("token-for").textContent = `The token for ${name}. Copy it now: it isn't shown again.`;
+    $("token-value").textContent = made.token;
+    $("token").hidden = false;
+    form.reset();
+    form.closest("details").open = false;
+    $("token-copy").focus();
+    await refresh();
+  });
+};
+
+$("token-copy").onclick = () => {
+  // The clipboard works only over HTTPS and on the server itself. Elsewhere the token is selected instead.
+  const select = () => getSelection().selectAllChildren($("token-value"));
+  if (navigator.clipboard) navigator.clipboard.writeText($("token-value").textContent).catch(select);
+  else select();
+};
+
+$("token-done").onclick = () => {
+  $("token-value").textContent = "";
+  $("token").hidden = true;
+};
+
+// Connectors
+
+// The fields for a connector's settings, from its manifest. `known` is an instance that is being changed.
+function fields(prefix, connector, known) {
+  return connector.settings.flatMap((setting) => {
+    const id = `${prefix}-${setting.key}`;
+    const value = known?.settings[setting.key] ?? (known ? undefined : setting.default);
+    const hint = setting.help ? make("span", { class: "quiet", id: `${id}-help` }, setting.help) : null;
+    const common = { id, "data-key": setting.key, "data-type": setting.type,
+      "aria-describedby": hint ? `${id}-help` : null };
+    let field;
+    if (setting.type === "boolean") {
+      field = make("select", common, ...[["", "As the connector has it"], ["true", "Yes"], ["false", "No"]].map(
+        ([key, text]) => make("option", { value: key, selected: key === String(value ?? "") }, text)));
+    } else if (setting.type === "choice") {
+      field = make("select", common, make("option", { value: "" }, "As the connector has it"),
+        ...setting.choices.map((it) => make("option", { value: it.value, selected: it.value === value },
+          it.label || it.value)));
+    } else {
+      const secret = setting.type === "secret";
+      const set = secret && known?.secrets.includes(setting.key);
+      field = make("input", { ...common, type: secret ? "password" : setting.type === "integer" ? "number" : "text",
+        value: secret ? null : value, min: setting.minimum, max: setting.maximum, autocomplete: "off",
+        placeholder: set ? "Set. Empty keeps it" : setting.default, required: Boolean(setting.required) && !set
+          && setting.default === undefined });
+    }
+    return [make("label", { for: id }, setting.label || setting.key), field, hint];
+  });
+}
+
+function entered(form) {
+  const values = {};
+  for (const field of form.querySelectorAll("[data-key]")) {
+    if (field.value === "") continue;
+    const kind = field.dataset.type;
+    values[field.dataset.key] = kind === "integer" ? Number(field.value) : kind === "boolean"
+      ? field.value === "true" : field.value;
+  }
+  return values;
+}
+
+const connectorOf = (it) => state.connectors.find((connector) => connector.id === it.connector);
+
+function showInstances(instances) {
+  list("instances", instances.map((it) => {
+    const row = make("li", {},
+      make("span", { class: "grow" }, make("strong", {}, it.name), " ",
+        make("span", { class: "quiet" }, it.id === it.connector ? it.id : `${it.id}, ${it.connector}`),
+        it.problem ? make("div", { class: "problem" }, it.problem) : null),
+      make("span", { class: `status ${it.status}` }, it.status),
+      it.known ? button("Change", async () => change(row, it), `Change ${it.name}`) : null,
+      button("Remove", async () => {
+        if (!confirm(`Remove ${it.name}? What apps have from it can't be played until it is back under the same id, `
+          + `${it.id}. Its files stay.`)) return;
+        await ask("DELETE", `/api/instances/${it.id}`);
+        await refresh();
+      }, `Remove ${it.name}`));
+    return row;
+  }), "No connector yet.");
+}
+
+function change(row, it) {
+  const open = row.querySelector("form");
+  if (open) { open.remove(); return; }
+  const form = make("form", { onsubmit: (event) => {
+    event.preventDefault();
+    act(form, async () => {
+      await ask("PUT", `/api/instances/${it.id}`, { name: form.elements.name.value, settings: entered(form) });
+      form.remove();
+      delete shown.instances;
+      await refresh();
+    });
+  } }, make("label", { for: `change-${it.id}-name` }, "Name"),
+    make("input", { id: `change-${it.id}-name`, name: "name", value: it.name, maxlength: 100, autocomplete: "off" }),
+    ...fields(`change-${it.id}`, connectorOf(it), it).filter(Boolean), make("button", {}, "Save and restart it"));
+  row.append(form);
+  form.elements.name.focus();
+}
+
+function showAdding([connectors, used]) {
+  const free = connectors.filter((it) => it.multiple || !used.includes(it.id));
+  $("instance-adding").hidden = !free.length;
+  const form = $("instance-form");
+  const choice = make("select", { id: "adding-connector", name: "connector" },
+    ...free.map((it) => make("option", { value: it.id }, it.name)));
+  const rest = make("div", {});
+  rest.style.display = "contents";
+  const draw = () => {
+    const connector = free.find((it) => it.id === choice.value);
+    if (!connector) return;
+    let id = connector.id;
+    for (let n = 2; state.instances.some((it) => it.id === id); n += 1) id = `${connector.id}-${n}`;
+    rest.replaceChildren(make("span", { class: "quiet" }, connector.summary),
+      make("label", { for: "adding-id" }, "Id"),
+      make("input", { id: "adding-id", name: "id", value: id, required: true, pattern: "[a-z0-9][a-z0-9\\-]{0,63}",
+        autocomplete: "off", "aria-describedby": "adding-id-help" }),
+      make("span", { class: "quiet", id: "adding-id-help" }, "a-z, 0-9 and hyphens. It can't be changed later."),
+      make("label", { for: "adding-name" }, "Name"),
+      make("input", { id: "adding-name", name: "name", value: connector.name, maxlength: 100, autocomplete: "off" }),
+      ...fields("adding", connector).filter(Boolean));
+  };
+  choice.onchange = draw;
+  draw();
+  form.replaceChildren(make("label", { for: "adding-connector" }, "Connector"), choice, rest,
+    make("button", {}, "Add connector"));
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    act(form, async () => {
+      await ask("POST", "/api/instances", { connector: choice.value, id: form.elements.id.value,
+        name: form.elements.name.value, settings: entered(form) });
+      form.closest("details").open = false;
+      await refresh();
+    });
+  };
+}
+
+// Signed-in browsers and the log
+
+function showSessions(sessions) {
+  list("sessions", sessions.map((it) => make("li", {},
+    make("span", { class: "grow" }, it.mine ? make("strong", {}, "This browser: ") : null, it.browser, " ",
+      make("span", { class: "quiet" }, `${it.id}, since ${when(it.created)}`)),
+    it.mine ? null : button("Sign out", async () => {
+      await ask("DELETE", `/api/sessions/${it.id}`);
+      await refresh();
+    }, `Sign out ${it.id}`))), "");
+  $("end-others").hidden = sessions.length < 2;
+}
+
+function showLog(log) {
+  list("log", log.map((it) => make("li", {},
+    make("span", { class: "grow" }, it.what,
+      it.count > 1 ? `, ${it.count} times since ${when(it.since)}` : null, it.about ? ": " : null, it.about ? make("strong", {}, it.about) : null),
+    make("span", { class: "quiet" }, `${it.who || "not signed in"}, ${when(it.at)}`))), "Nothing yet.");
+}
+
+$("make-code").onclick = (event) => act(event.currentTarget, async () => {
+  const { code } = await ask("POST", "/api/codes", {});
+  $("new-code").replaceChildren("Enter this on the other device within 15 minutes. It works once: ",
+    make("strong", {}, code));
+  $("new-code").hidden = false;
+  await refresh();
+});
+
+$("end-others").onclick = (event) => act(event.currentTarget, async () => {
+  if (!confirm("Sign out all other browsers?")) return;
+  await ask("DELETE", "/api/sessions");
+  await refresh();
+});
+
+$("sign-out").onclick = (event) => act(event.currentTarget, async () => {
+  await ask("DELETE", "/api/sessions/mine");
+  localStorage.removeItem(KEY);
+  signedOut();
+});
+
+$("code-form").onsubmit = (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  act(form, async () => {
+    const { key } = await ask("POST", "/api/sign-in", { code: form.elements.code.value });
+    localStorage.setItem(KEY, key);
+    form.reset();
+    await refresh();
+  });
+};
+
+refresh().catch((error) => { if (!$("panel").hidden || $("signing-in").hidden) say(error.message); });
+setInterval(() => {
+  // Looking on isn't use: an open page that nobody touches doesn't keep the session alive.
+  if (state && !document.hidden) refresh(true).then(
+    () => { if ($("message").textContent === GONE) say(""); }, (error) => say(error.message));
+}, EVERY);

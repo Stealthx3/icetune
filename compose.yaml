@@ -13,7 +13,17 @@ services:
   icetune:
     <<: *common
     build: {context: ., args: {ICETUNE_COMMIT: "${ICETUNE_COMMIT:-unknown}"}}
-    ports: ["127.0.0.1:${ICETUNE_PORT:-8740}:8740"]  # this computer only; see docs/IMAGE.md before opening it
+    ports:
+      - "127.0.0.1:${ICETUNE_PORT:-8740}:8740"  # the client API, on this computer only: docs/IMAGE.md
+      # The administrator's panel. ICETUNE_ADMIN_ADDRESS opens it to your home network: set it to this server's address
+      # there, in a file .env beside this one. Without HTTPS, somebody listening in that network could take over a
+      # session. The better way is a reverse proxy with HTTPS, with this left as it is: docs/ADMIN.md.
+      - "${ICETUNE_ADMIN_ADDRESS:-127.0.0.1}:${ICETUNE_ADMIN_PORT:-8741}:8741"
+    environment:
+      ICETUNE_ADMIN_ADDRESS: ${ICETUNE_ADMIN_ADDRESS:-127.0.0.1}
+      ICETUNE_ADMIN_PORT: ${ICETUNE_ADMIN_PORT:-8741}
+      ICETUNE_ADMIN_NAMES: ${ICETUNE_ADMIN_NAMES:-}  # further host names the panel answers to
+      ICETUNE_ADMIN_PROXY: ${ICETUNE_ADMIN_PROXY:-}  # your reverse proxy's address, as IceTune sees it
     volumes: ["data:/data", "extensions:/extensions", "control:/run/icetune:ro"]
     tmpfs: ["/tmp:size=16m,nosuid,nodev,noexec"]
     mem_limit: 512m

@@ -8,7 +8,7 @@ if [ -z "${GITHUB_ACTIONS:-}" ] && [ "$(hostname)" != lab-icetune-main ]; then
   echo "run this in CI or in lab-icetune-main" >&2
   exit 1
 fi
-export ICETUNE_IMAGE=icetune:test ICETUNE_PORT=18740
+export ICETUNE_IMAGE=icetune:test ICETUNE_PORT=18740 ICETUNE_ADMIN_PORT=18741
 ICETUNE_COMMIT=$(git rev-parse HEAD)
 export ICETUNE_COMMIT
 docker build --tag "$ICETUNE_IMAGE" --build-arg "ICETUNE_COMMIT=$ICETUNE_COMMIT" .

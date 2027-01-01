@@ -27,5 +27,5 @@ def test_both_containers_are_closed():
         assert service["read_only"] and service["cap_drop"] == ["ALL"], name
         assert service["security_opt"] == ["no-new-privileges:true"], name
         assert "user" not in service or name == "runner"
-    published, = services("compose.yaml")["icetune"]["ports"]
-    assert published.startswith("127.0.0.1:")
+    api, panel = services("compose.yaml")["icetune"]["ports"]
+    assert api.startswith("127.0.0.1:") and panel.startswith("${ICETUNE_ADMIN_ADDRESS:-127.0.0.1}:")

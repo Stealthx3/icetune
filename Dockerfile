@@ -53,5 +53,5 @@ LABEL org.opencontainers.image.title="IceTune" \
       org.opencontainers.image.source="https://github.com/Stealthx3/icetune" \
       org.opencontainers.image.licenses="GPL-3.0-or-later"
 USER 10001:10001
-EXPOSE 8740
+EXPOSE 8740 8741
 CMD ["python", "-m", "icetune"]
