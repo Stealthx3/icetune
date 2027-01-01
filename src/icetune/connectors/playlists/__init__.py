@@ -337,7 +337,7 @@ def title_of(entry: reader.Entry, source, n: int) -> str:
     if isinstance(source, sdk.Url):
         return f"{urlsplit(source.url).hostname} ({n})"
     name = source.path.rpartition("/")[2]
-    return readable(name.rpartition(".")[0]) or "File"
+    return readable(name.rpartition(".")[0]) or readable(name) or "File"
 
 
 def format_of(source) -> sdk.Format | None:
