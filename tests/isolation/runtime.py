@@ -34,7 +34,8 @@ async def main():
     known = library.write(Path("/extensions/fixture/fixtures"))
     odd = manifests.check({
         "manifest": 0, "id": "odd", "name": "Odd", "version": "1.0.0", "kind": "code",
-        "entry": "lab_sdk_connectors:Odd", "api": "0.1", "capabilities": ["search"], "content": ["track"], "license": "MIT", "hosts": [],
+        "entry": "lab_sdk_connectors:Odd", "api": "0.1", "capabilities": ["search"],
+        "content": ["track"], "license": "MIT", "hosts": [],
         "resources": {"memory_mb": 64}})
     async with Supervisor("/extensions") as supervisor:
         fixture = supervisor.add("fixture", built_in()["fixture"])

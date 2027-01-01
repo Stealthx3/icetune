@@ -14,7 +14,6 @@ from lab_sdk_connectors import Odd
 
 from icetune import manifest as manifests
 from icetune.connectors.fixture import library
-from icetune.runner import bootstrap  # noqa: F401  (the file the real launcher runs must at least load)
 from icetune.runner import wire
 from icetune.runtime import channel, supervisor
 from icetune.runtime.channel import CallError
