@@ -269,6 +269,42 @@ def test_a_folder_of_playlists():
     using(test, files)
 
 
+LONG = reader.MAX_LINE - 100
+
+
+@pytest.mark.parametrize("base", [None, "https://lists.example.org/a/all.m3u"])
+@pytest.mark.parametrize("entry", [
+    "http://" + "".join(chr(0x4E00 + n) for n in range(LONG)), "http://" + "\u00e4." * (LONG // 4),
+    "http://" + "a." * (LONG // 2), "http://" + "a" * LONG, "http://x.example.org/?" + "a_" * (LONG // 2),
+    "http://x.example.org/?" + "a&" * (LONG // 2), "http://x.example.org/" + "\u00e4 " * (LONG // 3),
+    "../" * (LONG // 3), "a/" * (LONG // 2), "%41" * (LONG // 3), "a" * LONG + ".mp3", "http://x.example.org/a",
+    "x.mp3",
+])
+def test_the_worst_entries_are_judged_quickly(entry, base):
+    """A whole file of them, with a title of letters that looks as if an address might begin in it."""
+    for title in ("", "a" * LONG, "a:" * (LONG // 2)):
+        one = f"#EXTINF:1,{title}\n#EXTART:{title}\n{entry}\n".encode()
+        data = one * (reader.MAX_BYTES // len(one))
+        began, reading = time.monotonic(), playlists.Reading()
+        reading.add("list:a", reader.read(data), title, base, "", "a")
+        for key, track in reading.tracks.items():
+            playlists.item(key, track)
+        assert time.monotonic() - began < 3, (entry[:30], title[:5])
+
+
+def test_a_host_in_other_letters():
+    """Python writes the sharp s and a few others as an older rule says, and would reach another name than a browser."""
+    hosts = ["stra\u00dfe.example.org", "STRA\u1e9eE.example.org", "\u03bb\u03cc\u03b3\u03bf\u03c2.example.org",
+             "a\u200db.example.org", "a\u200cb.example.org"]
+
+    async def test(it, context):
+        assert [i.title for i in await entries(it)] == ["good", "good"]
+        assert f"{len(hosts)} {playlists.LETTERS}" in context.noted and f"1 {playlists.UNFIT}" in context.noted
+
+    using(test, {"a.m3u": "\n".join([*(f"http://{h}/a" for h in hosts), f"http://{'\u00e4' * 254}.org/", "good.mp3",
+                                     "#EXTINF:1,good", "http://xn--strae-oqa.example.org/"])})
+
+
 def test_an_own_folder_for_each_instance():
     async def test(it, _):
         assert await sources(it) == [sdk.File("mine/x.mp3")]
@@ -353,6 +389,45 @@ def test_the_same_address_in_two_playlists_is_one_item():
     using(test, {"a.m3u": "#EXTINF:1,First\nx.mp3", "b.m3u": "#EXTINF:1,Second\nx.mp3"})
 
 
+def test_an_address_with_a_token_belongs_to_its_playlist():
+    """Otherwise one person's entry would play with the other's token."""
+    async def test(it, _):
+        mine, yours = await entries(it, 0), await entries(it, 1)
+        assert mine[0] == yours[0]  # without a token it is one item
+        assert not {i.key for i in mine[1:]} & {i.key for i in yours[1:]}
+        assert [s.url.partition("?")[2] for s in await sources(it, 0)] == ["", "token=A", "key=one"]
+        assert [s.url.partition("?")[2] for s in await sources(it, 1)] == ["", "token=B", "key=two"]
+        return [i.key for i in mine]
+
+    def lists(mine, yours):
+        return {f"{name}.m3u": "\n".join(f"https://radio.example.org/{place}" for place in ("a", f"live?token={token}",
+                                                                                           f"play?key={key}"))
+                for name, token, key in (mine, yours)}
+
+    first = using(test, lists(("mine", "A", "one"), ("yours", "B", "two")))
+    assert len(set(first)) == 3
+
+
+def test_no_text_shows_an_address():
+    address = "https://radio.example.org/t0ken"
+
+    async def test(it, _):
+        shown, = (await it.browse(None, 5, None)).items
+        song, = await entries(it)
+        assert shown.title == "a" and (song.title, song.subtitle, song.artists, song.album) == ("x", None, [], None)
+        assert "t0ken" not in repr([await it.metadata(song.key), await it.item(shown.key)])
+
+    using(test, {"a.m3u": f"#PLAYLIST:From {address}\n#EXTINF:1,{address}\n#EXTART:{address}\n#EXTALB:{address}\n"
+                          "x.mp3"})
+
+
+def test_titles_don_t_turn_round():
+    async def test(it, _):
+        assert [i.title for i in await entries(it)] == ["a3pm.exe"]
+
+    using(test, {"a.m3u": "#EXTINF:1,a\u202e3pm\u2066.exe\u2069\nx.mp3"})
+
+
 def test_no_title_shows_an_address():
     async def test(it, context):
         titles = [i.title for i in await entries(it)]
@@ -387,6 +462,22 @@ def test_an_address_with_a_password():
 def test_an_address_that_gives_no_playlist(found, said):
     with pytest.raises(sdk.ConnectorError, match=said):
         using(None, (), {SOURCE: found}, source=SOURCE)
+
+
+def test_a_folder_with_too_many_names():
+    async def test(it, context):
+        assert "more than 10000 names" in context.noted and "yet" not in context.noted
+
+    class Full(Context):
+        async def list_files(self, path=""):
+            raise sdk.NotFound("more than 10000 names")
+
+    async def main():
+        connector = PlaylistsConnector(Full())
+        await connector.start()
+        await test(connector, connector.context)
+
+    asyncio.run(main())
 
 
 def test_one_bad_file_doesn_t_cost_the_others():
