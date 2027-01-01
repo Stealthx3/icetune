@@ -7,10 +7,11 @@ import logging
 import os
 import socket
 import threading
+import time
 
 import pytest
 import yaml
-from lab_sdk_connectors import Odd
+from lab_sdk_connectors import STOPPED, Odd
 
 from icetune import manifest as manifests
 from icetune.connectors.fixture import library
@@ -34,6 +35,7 @@ class FakeLauncher:
 
     def __init__(self, path, memory_mb=512):
         self.memory_mb, self.running, self.started = memory_mb, {}, []
+        self.pause, self.stops = 0, []  # seconds before a start is answered; who had stopped by itself at each stop
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.server.bind(path)
         self.server.listen(1)
@@ -61,10 +63,14 @@ class FakeLauncher:
             ours, theirs = socket.socketpair()
             self.started.append(msg)
             self.running[msg["instance"]] = theirs
-            threading.Thread(target=self.connector, args=(msg, theirs), daemon=True).start()
+            if not msg["instance"].startswith("deaf"):  # a deaf one doesn't care that its channel closes
+                threading.Thread(target=self.connector, args=(msg, theirs), daemon=True).start()
+            time.sleep(self.pause)
             answer["uid"], fds = 20000, [ours.detach()]
-        elif self.running.pop(msg["instance"], None) is None:
-            answer = {"id": msg["id"], "ok": False, "error": "not running"}
+        else:
+            self.stops.append(list(STOPPED))
+            if self.running.pop(msg["instance"], None) is None:
+                answer = {"id": msg["id"], "ok": False, "error": "not running"}
         socket.send_fds(self.conn, [json.dumps(answer).encode()], fds)
         for fd in fds:
             os.close(fd)
@@ -196,10 +202,10 @@ def test_errors_and_bad_answers_end_the_call_only(run):
         it = await odd(sup)
         err = await failure(it.search("wait", [], 5))
         assert (err.kind, err.retry_after) == ("rate-limited", 12)
-        assert "ZeroDivisionError" in str(await failure(it.search("fault", [], 5)))
+        assert "fault in the connector" in str(await failure(it.search("fault", [], 5)))
         assert "no answer within" in str(await failure(it.search("hang", [], 5)))
         assert "at most 5" in str(await failure(it.search("too many", [], 5)))
-        assert "manifest's content" in str(await failure(it.search("wrong kind", [], 5)))
+        assert (await it.search("wrong kind", [], 5)).items == []
         assert "can't be sent" in str(await failure(it.search("huge answer", [], 5)))
         assert (await failure(it.search("escape", [], 5))).kind == "not-found"
         assert (await it.search("dirty title", [], 5)).items[0].title == "a b c"
@@ -248,12 +254,12 @@ def test_the_runner_going_away_and_coming_back(run):
 
 def test_no_more_than_fit_into_the_runner_s_memory(run):
     async def test(sup, launcher):
-        four = [await odd(sup, f"odd-{n}") for n in range(4)]  # 128 MB each
-        fifth = sup.add("odd-5", ODD)
-        await until(lambda: fifth.problem)
-        assert "only 0 of the runner's 512 MB are left" in fifth.problem and fifth.starts == 0
-        await sup.remove(four[0].name)
-        await until(lambda: fifth.status == "ok")
+        three = [await odd(sup, f"odd-{n}") for n in range(3)]  # 128 MB each
+        fourth = sup.add("odd-4", ODD)
+        await until(lambda: fourth.problem or fourth.status == "ok")
+        assert "only 32 of the 416 MB for connectors are left" in fourth.problem and fourth.starts == 0
+        await sup.remove(three[0].name)
+        await until(lambda: fourth.status == "ok")
 
     run(test)
 
@@ -268,6 +274,151 @@ def test_logs_hide_secrets_and_stay_on_one_line(run, caplog):
 
     run(test)
     assert "odd: token=[secret] next line" in caplog.text and "s3cret" not in caplog.text
+
+
+TOKEN = "s3cret tök/en+1"
+
+
+@pytest.mark.parametrize("query", ["leak", "leak quoted", "leak at the cut", "leak in a fault", "leak in a long text"])
+def test_secrets_stay_out_of_what_callers_see(run, caplog, query):
+    caplog.set_level(logging.INFO, "icetune.connectors")
+
+    async def test(sup, _):
+        it = await odd(sup, token=TOKEN)
+        err = str(await failure(it.search(query, [], 5)))
+        assert "s3c" not in err.lower() and "en+1" not in err.lower() and "en%2b1" not in err.lower()
+        assert ("fault" in query) == ("fault in the connector" in err) and "ValueError" not in err
+        if query == "leak":
+            assert err == "401 for https://api.example.org/?key=[secret]"
+
+    run(test)
+    assert "s3c" not in caplog.text and ("fault" not in query or "ValueError: no such key: [secret]" in caplog.text)
+
+
+def test_secrets_stay_out_of_streams_refusals_and_problems(run, caplog):
+    async def test(sup, _):
+        it = await odd(sup, token=TOKEN)
+        assert str(await failure(anext(it.listen("leaks")))) == "401 with [secret]"
+        assert "s3c" not in str(await failure(it.metadata("one")))
+        cut = sup.add("cut", ODD, {"token": TOKEN, "mode": "fails at the cut"})
+        await until(lambda: cut.problem)
+        assert "xxx" in cut.problem and "s3c" not in cut.problem
+        err = str(await failure(cut.search("fine", [], 5)))
+        assert "xxx" not in err  # why it doesn't run is for the administrator
+
+    run(test)
+    assert "s3c" not in caplog.text
+
+
+@pytest.mark.parametrize("key", ["errors", "ends", "nothing"])
+def test_a_paused_listener_can_t_be_flooded(run, key):
+    async def test(sup, _):
+        it = await odd(sup)
+        audio = it.listen(key)
+        assert await anext(audio) == b"first"
+        await until(lambda: it.starts == 2 and it.status == "ok", 3)
+
+    run(test)
+
+
+def test_an_answer_that_nobody_waits_for(run):
+    async def test(sup, _):
+        it = await odd(sup)
+        assert "no answer within" in str(await failure(it.search("late", [], 5)))
+        await asyncio.sleep(0.1)
+        assert (await it.search("fine", [], 5)).items and it.starts == 1  # control: one late answer is normal
+        for starts, query in ((2, "late twice"), (3, "answer nobody asked for")):
+            await failure(it.search(query, [], 5))
+            await until(lambda s=starts: it.starts == s and it.status == "ok", 3)
+
+    run(test)
+
+
+class Silent:
+    """A writer for a channel on its own."""
+
+    def write(self, _):
+        pass
+
+    close = write_eof = is_closing = lambda self: False
+
+
+@pytest.mark.parametrize("line, most", [(b"x", 400), (b"x" * 1_000_000, 12)])
+def test_a_flood_leaves_others_their_turn(line, most):
+    async def main():
+        lines, turns = [], 0
+        reader = asyncio.StreamReader()
+        reader.feed_data(wire.message({"log": line.decode()}) * (2000 if most > 100 else 60))
+        it = channel.Channel(reader, Silent(), None, lines.append, lambda text, most=0: text)
+        task = asyncio.create_task(it.run({}))
+        began = time.monotonic()
+        while time.monotonic() - began < 1:
+            await asyncio.sleep(0)
+            turns += 1
+            if turns < 50:
+                assert len(lines) <= turns + 1  # a turn for others after each frame
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        assert 1 < len(lines) <= most
+
+    asyncio.run(main())
+
+
+def test_stop_during_a_start_reaches_the_runner(run):
+    async def test(sup, launcher):
+        launcher.pause = 0.3
+        sup.add("deaf", ODD)
+        await until(lambda: launcher.running)
+        await sup.remove("deaf")
+        await until(lambda: not launcher.running, 2)
+
+    run(test)
+
+
+def test_a_connector_that_hangs_is_started_again(run):
+    async def test(sup, _):
+        it, other = await odd(sup), await odd(sup, "other")
+        assert "no answer within" in str(await failure(it.search("freeze", [], 5)))
+        began = time.monotonic()
+        assert (await other.search("fine", [], 5)).items and time.monotonic() - began < 0.5
+        for _ in range(2):
+            await failure(it.search("fine", [], 5))
+        await until(lambda: it.problem)
+        assert "three calls in a row" in it.problem
+        await until(lambda: it.starts == 2 and it.status == "ok")
+        assert other.starts == 1
+
+    run(test)
+
+
+def test_calls_that_time_out_together_count_once(run):
+    async def test(sup, _):
+        it = await odd(sup)
+        await asyncio.gather(*(failure(it.search("hang", [], 5)) for _ in range(5)))
+        assert (await it.search("fine", [], 5)).items and it.starts == 1
+
+    run(test)
+
+
+def test_stop_gets_time_to_finish(run):
+    async def test(sup, launcher):
+        await odd(sup, "tidy", mode="slow stop")
+        await sup.remove("tidy")
+        assert launcher.stops == [["tidy"]]
+
+    STOPPED.clear()
+    run(test)
+
+
+def test_one_bad_item_doesn_t_cost_the_page(run, caplog):
+    caplog.set_level(logging.INFO, "icetune.connectors")
+
+    async def test(sup, _):
+        items = (await (await odd(sup)).search("one bad item", [], 5)).items
+        assert [(i.key, i.art) for i in items] == [("one", None), ("art", None)]
+
+    run(test)
+    assert "left out 2 of 4 items" in caplog.text and "left out the artwork of 1" in caplog.text
 
 
 # Streams

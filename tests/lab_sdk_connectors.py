@@ -3,10 +3,14 @@
 runs them in the real runner."""
 import asyncio
 import os
+import time
+from urllib.parse import quote, quote_plus
 
 from icetune import sdk
+from icetune.runner import wire
 
 ITEM = sdk.Item("one", "track", "One", playable=True)
+STOPPED = []  # instances whose stop() came to its end
 
 
 class Odd(sdk.Connector):
@@ -17,9 +21,54 @@ class Odd(sdk.Connector):
             await asyncio.sleep(3600)
         if self.context.settings.get("mode") == "fails to start":
             raise sdk.ConnectorError(f"no luck with {self.context.settings['token']}")
+        if self.context.settings.get("mode") == "fails at the cut":
+            raise sdk.ConnectorError("x" * 1980 + self.context.settings["token"])
+
+    async def stop(self):
+        if self.context.settings.get("mode") == "slow stop":
+            await asyncio.sleep(0.2)
+            STOPPED.append(self.context.instance)
+
+    def raw(self, **message):
+        self.context._session.writer.write(wire.message(message))
+
+    async def metadata(self, key):
+        return sdk.Metadata(mbid={self.context.settings["token"]: 5})
 
     async def search(self, query, kinds, limit, cursor):
+        token = self.context.settings.get("token", "")
+        number = next(n for n, t in self.context._session.tasks.items() if t is asyncio.current_task())
         match query:
+            case "leak":
+                raise sdk.ConnectorError(f"401 for https://api.example.org/?key={token}")
+            case "leak quoted":
+                twice = quote(quote(token))
+                raise sdk.ConnectorError(f"/?a={quote(token, safe='')}&b={quote_plus(token).lower()} {twice}")
+            case "leak at the cut":
+                raise sdk.ConnectorError("x" * 490 + token)
+            case "leak in a fault":
+                raise ValueError(f"no such key: {token}")
+            case "leak in a long text":
+                raise sdk.ConnectorError(token * 20_000)
+            case "answer nobody asked for":
+                self.raw(id=10**6, result=1)
+                await asyncio.sleep(3600)
+            case "late":
+                try:
+                    await asyncio.sleep(3600)
+                finally:
+                    self.raw(id=number, result=1)
+            case "late twice":
+                try:
+                    await asyncio.sleep(3600)
+                finally:
+                    self.raw(id=number, result=1)
+                    self.raw(id=number, result=1)
+            case "freeze":
+                time.sleep(4)
+            case "one bad item":
+                return sdk.Page([ITEM, sdk.Item("x", "track", ""), sdk.Item(
+                    "art", "track", "Art", art=sdk.Url("http://nas.local/a.png")), sdk.Item("s", "station", "S")])
             case "crash":
                 os._exit(3)
             case "fault":
@@ -56,6 +105,18 @@ class Odd(sdk.Connector):
         if key == "fails":
             yield b"first"
             raise sdk.ConnectorError("the source hung up")
+        if key == "leaks":
+            raise sdk.ConnectorError(f"401 with {self.context.settings['token']}")
+        if key in ("errors", "ends", "nothing"):  # after one piece, without end
+            number = next(iter(self.context._session.credits))
+            yield b"first"
+            for _ in range(200):
+                if key == "errors":
+                    self.raw(id=number, error={})
+                else:
+                    self.context._session.writer.write(
+                        wire.frame(b"E" if key == "ends" else b"B", number.to_bytes(wire.STREAM_ID)))
+            await asyncio.sleep(3600)
         if key == "silent":
             await asyncio.sleep(3600)
         if key == "flood":  # ignores IceTune's pace

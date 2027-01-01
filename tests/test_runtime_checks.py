@@ -129,13 +129,21 @@ def test_control_a_good_item_passes():
     {"key": ""}, {"key": "a\nb"}, {"key": "x" * 1001}, {"key": 1}, {"kind": "album"}, {"kind": None}, {"title": ""},
     {"title": "\n"}, {"title": 5}, {"duration": -1}, {"duration": True}, {"duration": "1"}, {"duration": 10**400},
     {"duration": float("nan")}, {"duration": float("inf")}, {"playable": "yes"}, {"format": "mp3"},
-    {"format": {"codec": "mp3", "bitrate": 1.5}}, {"art": {"type": "held"}},
-    {"art": {"type": "url", "url": "file:///x"}},
-    {"art": {"type": "file", "path": "../x"}}, {"art": {"type": "file", "path": "/etc/passwd"}},
+    {"format": {"codec": "mp3", "bitrate": 1.5}},
 ])
 def test_refused_items(change):
     with pytest.raises(results.ResultError):
         checker().item(GOOD | change)
+
+
+@pytest.mark.parametrize("art", [
+    {"type": "held"}, {"type": "url", "url": "file:///x"}, {"type": "file", "path": "../x"},
+    {"type": "file", "path": "/etc/passwd"}, 5,
+])
+def test_refused_artwork_is_left_out(art):
+    item = checker().item({**GOOD, "art": art})
+    assert item.art is None and item.title == "T"
+    assert checker().item({**GOOD, "art": {"type": "file", "path": "a.png"}}).art  # control
 
 
 def test_a_held_stream_needs_the_capability():
