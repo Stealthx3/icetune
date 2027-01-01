@@ -201,7 +201,7 @@ def panel(page, address, new_code, check, status_with):
 
 
 def silent(page, check):
-    """Refused codes, tokens and names are expected. Anything else, such as something that the page's content policy blocks,
+    """Refused codes, tokens and names are expected. Anything else, such as what the content policy blocks,
     isn't."""
     said = [line["message"] for line in page.ask("POST", "/se/log", {"type": "browser"})]
     other = [line for line in said if not any(f"status of {n}" in line for n in (400, 401, 403))]
