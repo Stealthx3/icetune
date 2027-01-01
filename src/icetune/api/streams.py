@@ -172,7 +172,8 @@ class Streams:
         with file:
             stat = os.fstat(file.fileno())
             size = stat.st_size
-            tag = '"%s"' % hashlib.sha256(f"{stat.st_ino} {size} {stat.st_mtime_ns}".encode()).hexdigest()[:32]
+            version = hashlib.sha256(f"{stat.st_ino} {size} {stat.st_mtime_ns}".encode())
+            tag = f'"{version.hexdigest()[:32]}"'
             part = wanted(request, tag, size)
             start, end = part or (0, size)
             headers = self._headers(entry) | {"ETag": tag, "Accept-Ranges": "bytes"}
