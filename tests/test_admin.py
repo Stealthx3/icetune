@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The panel over HTTP: who gets in, and what each change does."""
 import asyncio
+import json
 import re
 
 import pytest
@@ -25,16 +26,19 @@ class Browser:
     """One browser at the panel. `cookie` is what it holds."""
 
     def __init__(self, it, panel, http):
-        self.it, self.panel, self.http, self.cookie, self.set = it, panel, http, None, ""
+        self.it, self.panel, self.http, self.cookie, self.key, self.set = it, panel, http, None, None, ""
         self.host = f"{http.host}:{http.port}"
         self.scheme, self.more = "http", {}
+
+    def holds(self):
+        """What it sends to show who it is."""
+        return {k: v for k, v in (("Cookie", self.cookie), ("X-IceTune-Key", self.key)) if v}
 
     async def ask(self, method, path, body=None, **headers):
         headers = {"Host": self.host, "Origin": f"{self.scheme}://{self.host}", "User-Agent": "Test/1"} | self.more | {
             k.replace("_", "-"): v for k, v in headers.items()}
         headers = {k: v for k, v in headers.items() if v is not None}
-        if self.cookie:
-            headers["Cookie"] = self.cookie
+        headers |= self.holds()
         async with self.http.request(method, path, json=body, headers=headers) as response:
             assert response.headers["X-Content-Type-Options"] == "nosniff"
             assert "default-src 'none'" in response.headers["Content-Security-Policy"]
@@ -51,7 +55,7 @@ class Browser:
     async def sign_in(self, code=None):
         status, answer = await self.ask("POST", "/api/sign-in", {"code": code or self.panel.admins.new_code(TERMINAL)})
         if status == 200:
-            self.cookie = self.set.split(";")[0]
+            self.cookie, self.key = self.set.split(";")[0], answer.get("key")
         return status, answer
 
     def other(self):
@@ -135,7 +139,59 @@ def test_wrong_codes_are_limited_but_lock_nobody_out(panel, monkeypatch):
         assert (await it.sign_in(code))[0] == 200
         now[0] += server.WINDOW
         assert (await it.ask("POST", "/api/sign-in", {"code": "WRONG"}))[0] == 403
-        assert sum("wrong code" in line["what"] for line in it.panel.admins.log()) == 1
+
+    panel(test)
+
+
+def test_wrong_codes_push_nothing_out_of_the_log(panel, moved, monkeypatch):
+    monkeypatch.setattr(store, "LOG_LINES", 20)
+    monkeypatch.setattr(server, "clock", lambda: moved[0])
+
+    async def test(it):
+        await it.sign_in()
+        before = it.panel.admins.log()
+        for _ in range(30):
+            moved[0] += 3700
+            assert (await it.ask("POST", "/api/sign-in", {"code": "WRONG"}))[0] == 403
+        first, *rest = (await it.good("GET", "/api/state"))["log"]
+        assert rest == before
+        assert first["who"] == "" and first["count"] == 30 and first["at"] - first["since"] == pytest.approx(29 * 3700)
+
+    panel(test)
+
+
+def test_odd_bytes_are_just_wrong(panel, caplog):
+    """Anybody who reaches the port can send them, so they mustn't fill IceTune's log."""
+    async def test(it):
+        for code in ("\ud800", "\x00", "\u212a" * 16, "\uff11" * 16, "A" * 15 + "\udfff"):
+            assert (await it.ask("POST", "/api/sign-in", {"code": code}))[0] == 403, ascii(code)
+        for name in (b"icetune_admin", b"__Host-icetune_admin"):
+            for value in (b"\xff\xfe", b"\xed\xa0\x80", "\u212a".encode(), b'"\\377"', b""):
+                reader, writer = await asyncio.open_connection(it.http.host, it.http.port)
+                writer.write(b"GET /api/state HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-IceTune-Key: " + value
+                             + b"\r\nCookie: " + name + b"=" + value + b"\r\n\r\n")
+                assert (await reader.read()).split()[1] in (b"401", b"400"), value
+                writer.close()
+        assert not [r for r in caplog.records if r.levelname in ("ERROR", "CRITICAL")]
+
+    panel(test)
+
+
+def test_cookie_and_key_count_only_together(panel):
+    """Cookies ignore ports: other services on the same server get this one's over plain HTTP."""
+    async def test(it):
+        other = it.other()
+        await it.sign_in()
+        await other.sign_in()
+        assert it.key and it.key not in it.cookie and it.key not in str(await it.good("GET", "/api/state"))
+        assert it.key not in str(list(it.it.config.db.execute("SELECT * FROM admin_sessions")))
+        cookie, key = it.cookie, it.key
+        for it.cookie, it.key in ((cookie, None), (None, key), (cookie, other.key), (other.cookie, key), (cookie, "x")):
+            assert (await it.ask("GET", "/api/state"))[0] == 401
+            assert (await it.ask("POST", "/api/codes", {}))[0] == 401
+            assert (await it.ask("DELETE", "/api/sessions/mine"))[0] == 401
+        it.cookie, it.key = cookie, key
+        await it.good("GET", "/api/state")
 
     panel(test)
 
@@ -201,6 +257,57 @@ def test_ending_sessions(panel):
     panel(test)
 
 
+def test_ending_a_session_ends_its_code(panel):
+    async def test(it):
+        one, two = it, it.other()
+        await one.sign_in()
+        await two.sign_in()
+        mine, = (s["id"] for s in (await two.good("GET", "/api/state"))["sessions"] if s["mine"])
+        code = (await two.good("POST", "/api/codes", {}))["code"]
+        await one.good("DELETE", f"/api/sessions/{mine}")
+        assert (await two.sign_in(code))[0] == 403
+        await two.sign_in()
+        mine, = (s["id"] for s in (await two.good("GET", "/api/state"))["sessions"] if s["mine"])
+        code = it.panel.admins.new_code(TERMINAL)  # someone else's stays
+        await one.good("DELETE", f"/api/sessions/{mine}")
+        assert (await two.sign_in(code))[0] == 200
+
+    panel(test)
+
+
+def test_a_change_that_was_held_back_ends_with_its_session(panel):
+    async def test(it):
+        SHELVES["one"] = OnShelf("a")
+        await it.sign_in()
+        await it.good("POST", "/api/instances", {"connector": "keyed", "id": "one", "settings": {"key": "abcdefg"}})
+        for method, path, body in (
+            ("POST", "/api/clients", {"name": "Late", "scopes": ["stream"]}),
+            ("POST", "/api/instances", {"connector": "shelf", "id": "late", "settings": {}}),
+            ("PUT", "/api/instances/one", {"name": "Late", "settings": {}}),
+        ):
+            await it.sign_in()
+
+            async def slowly(text=json.dumps(body).encode()):
+                yield text[:5]
+                await asyncio.sleep(0.1)
+                it.panel.admins.end_all(TERMINAL)
+                yield text[5:]
+
+            async with it.http.request(method, path, data=slowly(), headers={
+                    "Origin": f"http://{it.host}", "Content-Type": "application/json", **it.holds()}) as response:
+                assert response.status == 401, path
+        await it.sign_in()
+        async with it.panel.changing:  # another change is under way
+            late = asyncio.create_task(it.ask("DELETE", "/api/instances/one"))
+            await asyncio.sleep(0.1)
+            it.panel.admins.end_all(TERMINAL)
+        assert (await late)[0] == 401
+        assert [c.name for c in it.it.config.clients()] == ["Test"]
+        assert [(i.id, i.name) for i in it.it.config.instances()] == [("one", None)]
+
+    panel(test)
+
+
 # From where
 
 
@@ -225,7 +332,7 @@ def test_only_its_own_page_and_names_get_through(panel):
             assert (await it.ask("GET", "/", Host="evil.example", **{name: value}))[0] == 421
         await it.ask("POST", "/api/sign-in", {"code": "X"}, X_Forwarded_Proto="https")
         async with it.http.post("/api/clients", data="{}", headers={
-                "Origin": f"http://{it.host}", "Cookie": it.cookie, "Content-Type": "text/plain"}) as response:
+                "Origin": f"http://{it.host}", **it.holds(), "Content-Type": "text/plain"}) as response:
             assert response.status == 415
         assert len(it.it.config.clients()) == 1
 

@@ -119,6 +119,7 @@ def use(page, address, code, check, status_with):
     check("browser: the right one signs in, and the connector is shown as ok", True)
     check("browser: page scripts can't read the cookie", page.run("return document.cookie") == "")
 
+    check("browser: the page keeps a key of its own", page.run("return localStorage.length") == 1)
     page.click("//summary[.='Add an app']")
     name = "<img src=x onerror=alert(1)>"
     page.write("client-name", name)
@@ -158,7 +159,8 @@ def use(page, address, code, check, status_with):
     page.find("//input[@id='code']")
     page.ask("POST", "/refresh")
     page.find("//input[@id='code']")
-    check("browser: signing out does", page.run("return document.getElementById('clients').innerText") == "")
+    check("browser: signing out does", page.run("return document.getElementById('clients').innerText") == ""
+          and page.run("return localStorage.length") == 0)
     # The refused code and the answers before signing in are expected. Anything else, such as something that the page's
     # content policy blocks, isn't.
     said = [line["message"] for line in page.ask("POST", "/se/log", {"type": "browser"})]

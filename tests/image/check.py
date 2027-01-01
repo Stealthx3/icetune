@@ -110,6 +110,32 @@ def panel():
         print("no browser here: the page itself isn't tested")
 
 
+def opened():
+    """ICETUNE_ADMIN_ADDRESS with this computer's own address, and with one that it doesn't have."""
+    port = os.environ["ICETUNE_ADMIN_PORT"]
+    own = run("hostname", "-I").decode().split()[0]
+
+    def start(address):
+        os.environ["ICETUNE_ADMIN_ADDRESS"] = address
+        return subprocess.run([*COMPOSE, "up", "-d", "--wait", "--wait-timeout", "90", "--no-build"],
+                              capture_output=True, text=True)
+
+    try:
+        start(own)
+        with urllib.request.urlopen(f"http://{own}:{port}", timeout=10) as response:
+            check("opened to the network, the panel answers there", b"<title>IceTune" in response.read())
+        said = compose("exec", "-T", "icetune", "python", "-m", "icetune", "admin", "code").decode()
+        check("  and the code command says so", f"http://{own}:{port}" in said and "only" not in said, said)
+        failed = start("192.0.2.9")
+        # docs/ADMIN.md warns about this. If it ever changes, so must that.
+        check("with an address that this server doesn't have, Docker starts nothing and says why",
+              failed.returncode and "192.0.2.9" in failed.stderr and get("/health")[0] == 0, failed.stderr)
+    finally:
+        del os.environ["ICETUNE_ADMIN_ADDRESS"]
+    up()
+    until("without the setting everything is back", "ok")
+
+
 def playing(token) -> list[str]:
     """Lists, resolves and plays everything the fixture provider has. Returns the items' ids."""
     def ask(path, method="GET"):
@@ -285,6 +311,7 @@ def main():
     ids = playing(token)
     closed()
     panel()
+    opened()
     content()
 
     compose("stop", "runner")
