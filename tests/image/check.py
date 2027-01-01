@@ -95,7 +95,7 @@ def setting_up() -> str:
     return token
 
 
-def panel():
+def panel(own_token):
     """The administrator's way in, and the panel in a real browser where there is one."""
     made = compose("exec", "-T", "icetune", "python", "-m", "icetune", "admin", "code").decode()
     check("the code command says where the panel is", f"http://127.0.0.1:{os.environ['ICETUNE_ADMIN_PORT']}" in made
@@ -104,13 +104,15 @@ def panel():
     address = f"http://127.0.0.1:{os.environ['ICETUNE_ADMIN_PORT']}"
     with urllib.request.urlopen(address, timeout=10) as response:
         check("the panel is on its published port", b"<title>IceTune" in response.read())
-    check("and not on the client API's", get("/")[0] == get("/api/state")[0] == 404)
+    check("the test player's page is on the client API's port", b"test player" in get("/player")[2])
+    check("the panel isn't", get("/")[0] == get("/api/state")[0] == 404)
     if "CHROMEWEBDRIVER" in os.environ:
-        browser.test(address, code, check, lambda token: get(
-            "/api/v1/me", headers={"Authorization": f"Bearer {token}"})[0])
+        browser.test("panel", lambda page: browser.panel(page, address, code, check, lambda token: get(
+            "/api/v1/me", headers={"Authorization": f"Bearer {token}"})[0]), check)
         until("the connector that the panel changed runs", "ok")
+        browser.test("player", lambda page: browser.player(page, ADDRESS, own_token, check), check)
     else:
-        print("no browser here: the page itself isn't tested")
+        print("no browser here: the pages themselves aren't tested")
 
 
 def opened():
@@ -326,7 +328,7 @@ def main():
     until("starts with a connector", "ok")
     ids = playing(token)
     closed()
-    panel()
+    panel(token)
     opened()
     content()
 

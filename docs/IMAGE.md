@@ -28,8 +28,12 @@ docker compose run --rm --no-deps icetune python -m icetune client add Player
 docker compose up -d --wait
 ```
 
-IceTune then answers on port 8740 of this computer only. Before opening it to other devices, put a reverse proxy with
-HTTPS before it: tokens and stream addresses would otherwise cross the network in the clear.
+IceTune then answers on port 8740 of this computer only. To look and listen, open the test player at
+<http://127.0.0.1:8740/player> and enter the token. It uses the client API as any app does, shows each answer, and forgets
+the token when the page is closed or reloaded.
+
+Before opening it to other devices, put a reverse proxy with HTTPS before it: tokens and stream addresses would otherwise
+cross the network in the clear.
 
 ## What is in it
 
@@ -121,6 +125,6 @@ included if their licence is copyleft or isn't named.
 ## Test
 
 `tests/image/run.sh` builds the image, starts `compose.yaml`, lists, resolves and plays the fixture provider through the
-real runner, and uses the admin panel in Chrome (on x86_64, with pictures kept as the artifact `panel`). It compares the
+real runner, and uses the admin panel and the test player in Chrome (on x86_64, with pictures kept as the artifact `panel`). It compares the
 notice with the packages, stops and starts the runner, opens its container in eleven ways that it has to refuse, and
 starts everything again from its volumes. CI runs it on both architectures; nothing is pushed.
