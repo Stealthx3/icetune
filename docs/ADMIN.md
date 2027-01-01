@@ -42,6 +42,9 @@ connectors. The better way is a reverse proxy with HTTPS on the server, with `IC
 | `ICETUNE_ADMIN_NAMES` | none | Further host names the panel answers to, separated by commas, such as `icetune.example.com`. Names only, without `https://` or a port |
 | `ICETUNE_ADMIN_PROXY` | none | Your reverse proxy's address, as IceTune sees it. Only its word counts on whether the browser used HTTPS |
 
+`ICETUNE_OWN_NETWORKS`, your home's public address, isn't about the panel, but the panel warns until it is set and a connector
+uses the network: [EGRESS.md](EGRESS.md).
+
 With a setting that can't be right, such as `0.0.0.0`, the panel stays off and IceTune's log names it; apps aren't
 affected.
 

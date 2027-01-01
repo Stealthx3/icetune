@@ -158,3 +158,17 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   guess was right, and a copied “Set now” would replace the real password
 - **2027-01-01** · decision · coordinating session (owner may veto) · A value in an address's query makes IceTune refuse a
   returned address only if its name and its look say that it is a secret — _why:_ `sort_key=artist` would stop songs
+- **2027-01-01** · decision · coordinating session (owner may veto) · Connectors get no proxy port. They ask over their
+  channel, IceTune makes the request, and the system-call filter refuses every socket. This changes the accepted plan, which
+  had a port on the runner's loopback and a token for each connector — _why:_ the channel already says who asks, IceTune can
+  check redirects, headers and sizes, and nothing is left to reach. The price: libraries with their own HTTP don't work
+- **2027-01-01** · decision · coordinating session (owner may veto) · The gateway runs inside IceTune's process for the built-in
+  connectors, and in one of its own before custom ones (0.4) — _why:_ hostile answers would otherwise be read beside tokens
+- **2027-01-01** · decision · coordinating session (owner may veto) · The home's public address comes from
+  `ICETUNE_OWN_NETWORKS`, also as a DynDNS name, with a warning on the panel until it is set — _why:_ IceTune asks no outside
+  service. IPv6 stays out of the gateway for now
+- **2027-01-01** · decision · session (owner may veto) · While the home's name has never had an address, or the setting is wrong,
+  connectors reach nothing. The warning shows only once a connector uses the network — _why:_ a typing mistake mustn't open
+  the home; and a warning that doesn't apply teaches people to ignore warnings
+- **2027-01-01** · decision · session (owner may veto) · Connectors may send only known headers and `X-…` ones — _why:_ the
+  security reading asks for a list of what is allowed; a source that needs another gets it added

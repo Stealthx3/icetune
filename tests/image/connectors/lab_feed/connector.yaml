@@ -19,7 +19,7 @@ settings:
   - {key: count, type: integer, label: Count, default: 5, minimum: 1, maximum: 9}
   - {key: live, type: boolean, label: Live}
 hosts: []
-open_hosts: {from: ["setting:server"], purpose: The list}
+open_hosts: {from: [content, "setting:server"], purpose: The list and what it names}
 resources: {memory_mb: 64, cpu: 0.25}
 license: GPL-3.0-or-later
 homepage: https://github.com/Stealthx3/icetune

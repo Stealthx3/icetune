@@ -11,7 +11,7 @@
 
 A change to clients counts at once, one to instances after a restart. Settings come from the environment: ICETUNE_DATA
 (default /data), ICETUNE_EXTENSIONS (/extensions), ICETUNE_ADDRESS (all) and ICETUNE_PORT (8740). Those of the panel,
-ICETUNE_ADMIN_*, are in docs/ADMIN.md.
+ICETUNE_ADMIN_*, are in docs/ADMIN.md; ICETUNE_OWN_NETWORKS is in docs/EGRESS.md.
 """
 import argparse
 import asyncio
@@ -35,6 +35,7 @@ from icetune.api.server import Api, Runner
 from icetune.api.store import SCOPES, Config, DataError, Register
 from icetune.runner.launcher import CONTROL, INSTANCE
 from icetune.runtime import settings
+from icetune.runtime.gateway import Gateway, Own
 from icetune.runtime.supervisor import Supervisor, built_in
 
 logger = logging.getLogger("icetune")
@@ -95,7 +96,10 @@ async def serve(data: Path, extensions: Path, address: str | None, port: int, co
         return
     config, register = opened
     try:
-        async with Supervisor(extensions, control) as supervisor:
+        own = Own.of(env)
+        if warning := own.warning():
+            logger.log(logging.ERROR if own.problem else logging.INFO, "%s", warning)
+        async with Supervisor(extensions, control, Gateway(own)) as supervisor:
             start_instances(config, supervisor)
             async with contextlib.AsyncExitStack() as stack:
                 port = await listen(stack, Api(config, register, supervisor).app(), address, port)

@@ -20,11 +20,10 @@ class LauncherClient:
         self.sock.connect(path)
         self.events = collections.deque()
         self.number = 0
-        answer, fds = self.call("hello")
+        answer, _ = self.call("hello")
         if answer["protocol"] != PROTOCOL:
             raise LauncherError(f"the runner speaks protocol {answer['protocol']}, not {PROTOCOL}")
         self.slots = answer["slots"]
-        self.gateway = socket.socket(fileno=fds[0])
 
     def _receive(self):
         data, fds, _, _ = socket.recv_fds(self.sock, 65536, 1)
@@ -70,7 +69,7 @@ class AsyncLauncher:
         self.closed = self.loop.create_future()
         self.calls, self.reasons = {}, {}
         self.number = 0
-        self.gateway = self.slots = self.memory_mb = None
+        self.slots = self.memory_mb = None
         self.loop.add_reader(sock, self._readable)
 
     @classmethod
@@ -84,8 +83,7 @@ class AsyncLauncher:
             raise
         self = cls(sock)
         try:
-            answer, fds = await self.call("hello")
-            self.gateway = socket.socket(fileno=fds[0])
+            answer, _ = await self.call("hello")
             if answer["protocol"] != PROTOCOL:
                 raise LauncherError(f"the runner speaks protocol {answer['protocol']}, not {PROTOCOL}")
         except BaseException:
@@ -98,8 +96,6 @@ class AsyncLauncher:
         if not self.closed.done():
             self.loop.remove_reader(self.sock)
             self.sock.close()
-            if self.gateway:
-                self.gateway.close()
             self.closed.set_result(None)
             for future in [*self.calls.values(), *self.reasons.values()]:
                 if not future.done():

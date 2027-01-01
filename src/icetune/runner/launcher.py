@@ -12,8 +12,8 @@ stop processes), reads no connector's data and holds no secrets:
 - The filter allows threads but no second process, so a connector is exactly one process. The launcher is its parent:
   it stops it by process id as root and waits until the kernel confirms the end, before anyone gets the slot again.
 
-The container has no network. The one address connectors can reach is the gateway's port on loopback; the launcher
-opens it and hands it to IceTune, which answers there.
+The container has no network, and the filter refuses every socket. What a connector wants from its source it
+asks IceTune for, over its channel.
 """
 import collections
 import contextlib
@@ -31,10 +31,9 @@ from dataclasses import dataclass
 
 from icetune.runner import seccomp
 
-PROTOCOL = 1
+PROTOCOL = 2
 CONTROL_DIR = "/run/icetune/runner"
 CONTROL = CONTROL_DIR + "/control.sock"
-GATEWAY = ("127.0.0.1", 8081)
 SCRATCH = "/scratch"
 # Docker makes the ones in /dev itself; the launcher closes those that anyone could write to (`prepare`).
 # /dev/console is there with `tty: true`; connectors have a session of their own, without a terminal.
@@ -135,7 +134,7 @@ def check_setup():
     if os.path.exists("/proc/net/ipv6_route"):
         routes += [r for r in read("/proc/net/ipv6_route").splitlines() if r.split()[-1] != "lo"]
     if routes:
-        raise SetupError("network_mode: must be none; connectors reach the gateway over loopback only")
+        raise SetupError("network_mode: must be none; IceTune makes the connectors' requests")
     if not seccomp.supported():
         raise SetupError(f"platform: no system-call filter for {os.uname().machine}; use x86_64 or aarch64")
     if not os.path.ismount(SCRATCH) or os.stat(SCRATCH).st_uid != 0:
@@ -322,7 +321,6 @@ class Launcher:
             self.free.append(uid)
 
     def listen(self):
-        self.gateway = socket.create_server(GATEWAY, backlog=128)
         # Files made with IceTune's group are open to IceTune and closed to connectors.
         os.setegid(self.icetune_gid)
         try:
@@ -382,7 +380,6 @@ class Launcher:
             op = msg.get("op")
             if op == "hello":
                 answer = {"protocol": PROTOCOL, "slots": len(self.free), "memory_mb": container_memory()}
-                fds = [self.gateway.fileno()]
             elif op == "start":
                 uid, close = self.start(msg.get("instance"), msg.get("path"), msg.get("entry"), msg.get("memory_mb"))
                 answer, fds = {"uid": uid}, [close.fileno()]

@@ -264,6 +264,8 @@ def beyond_the_schema(data, built_in):
 
     for i, host in enumerate(data["hosts"]):
         name = host["host"]
+        if "ports" in host and len(host.get("schemes", ["https"])) > 1:
+            yield f"hosts[{i}].ports: needs exactly one scheme; write one entry for each"
         if name.startswith("*.") and suffixes().is_public(name[2:]):
             yield f"hosts[{i}].host: {name} covers a public suffix, under which anyone can have a name"
     for i, source in enumerate(data.get("open_hosts", {}).get("from", [])):

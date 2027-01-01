@@ -145,6 +145,16 @@ class Metadata:
     license: str | None = None
 
 
+@dataclass
+class Response:
+    """What `Context.fetch` brings. Any status counts as an answer, 404 and 500 too."""
+
+    status: int
+    url: str  # after redirects
+    headers: dict[str, str]  # names in lower case
+    body: bytes
+
+
 def page(items: list[Item], limit: int, cursor: str | None) -> Page:
     """One page of a list the connector already has in full."""
     start = int(cursor) if cursor and cursor.isdecimal() else 0
@@ -165,6 +175,12 @@ class Context:
     async def list_files(self, path: str = "") -> list[str]:
         """The names in a folder; those of folders end in a slash. Raises NotFound."""
         return await self._session.list_files(path)
+
+    async def fetch(self, url: str, method: str = "GET", headers: dict[str, str] | None = None,
+                    body: bytes | None = None) -> Response:
+        """A request to one of the manifest's `hosts` or `setting:` addresses, made by IceTune: GET, HEAD or POST, with
+        an answer of at most 2 MiB within 15 seconds. Raises ConnectorError."""
+        return await self._session.fetch(method, url, headers or {}, body)
 
     def log(self, text: str) -> None:
         """A line in IceTune's log."""

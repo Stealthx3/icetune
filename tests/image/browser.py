@@ -236,10 +236,14 @@ def secret_settings(page, address, code, check, update):
     page.click("//select[@id='adding-connector']/option[@value='lab-feed']")
     page.write("adding-server", full)
     page.write("adding-key", key)
+    page.find("//*[@class='loud' and contains(., 'its secrets included')]")
+    check("browser: before adding, it says what a connector with open hosts can do", True)
     page.look("secrets-1-adding")
     page.press("Add connector")
     page.find("//li[contains(., 'Test feed')]//*[contains(@class, 'ok')]", 30)
     clean("once it is added")
+    check("browser: a connector with network asks for the home's address", "ICETUNE_OWN_NETWORKS" in page.text(
+        "network"), page.text("network"))
     page.press("Change Test feed")
     short = "https://…@radio.example.com/list.m3u?token=…"
     page.find(f"//*[@id='change-lab-feed-server-help' and contains(., 'Set now: {short}')]")

@@ -13,8 +13,8 @@ may run at once.
 
 - **Never block.** One blocking call, such as `time.sleep` or a synchronous download, freezes every call of the instance,
   and IceTune then starts it again. Run such code with `await asyncio.to_thread(...)`.
-- **A connector can't reach its source yet.** The process has no network. Access to the manifest's hosts comes with the
-  egress gateway (F2); until then only connectors that read files from their own folder are useful.
+- **The process has no network.** `self.context.fetch(url, method, headers, body)` asks IceTune for a request to one of the
+  manifest's `hosts` or `setting:` addresses. Libraries that bring their own HTTP don't work.
 
 | Method | Called when | Answers with |
 | --- | --- | --- |
@@ -38,8 +38,20 @@ may run at once.
 - **Errors:** `NotFound`, `Gone` (only when the source says so: clients may delete the item), `NoSource`, `RateLimited`
   (with seconds to wait) and `ConnectorError`. Callers see the text of these errors. Any other exception counts as a
   fault in the connector and fails that call only; its text goes to IceTune's log, and the caller gets a general one.
-- **Context:** `self.context` has the instance's `settings`, `read_file` and `list_files` for its own folder, and `log`.
+- **Context:** `self.context` has the instance's `settings`, `read_file` and `list_files` for its own folder, `fetch`, and
+  `log`.
   Standard output goes nowhere.
+
+## Requests
+
+`fetch` answers with `status`, `url` (after redirects), `headers` (names in lower case) and `body`. Any status is an answer, 404
+and 500 too. It raises `ConnectorError` when there is none; the text is the same whether the address was refused, unknown or
+unreachable, and IceTune's log has the reason. [`EGRESS.md`](EGRESS.md) has the rules and limits. The main ones:
+
+- GET, HEAD and POST; at most 256 KiB sent, 2 MiB received and 15 seconds. More than 8 questions at once wait.
+- Redirects are followed, but only to the manifest's own hosts. Headers don't go along to another origin.
+- `Host`, `User-Agent` and `Accept-Encoding` are IceTune's. Of other headers, common ones and `X-…` are allowed.
+- There is no cookie store: what a source sets stands in `headers`, and the connector sends it back itself.
 
 ## What IceTune checks
 
@@ -51,8 +63,8 @@ Every answer is untrusted:
 - **Files:** relative paths inside the connector's folder. Links are never followed.
 - **URLs:** `http` or `https`, without a user name, on a public host within the manifest's `hosts` or `open_hosts`. Private
   and special addresses are refused in every notation, and so are names that mean the home network. Headers stay only on
-  the connector's own hosts. The egress gateway (F2) checks the resolved address and every redirect as well; until it
-  exists, IceTune fetches no URL.
+  the connector's own hosts. The [egress gateway](EGRESS.md) checks the resolved address and every redirect as well. Playing
+  from a URL isn't built yet.
 - **Secrets:** IceTune removes the values of the instance's `secret` settings from log lines and error messages,
   percent-encoded ones too, and refuses a URL that holds one on an open host (only secrets of 6 characters or more). That
   catches carelessness, not intent. A password or key inside a `url` setting counts as one: the user name and password,
@@ -98,6 +110,7 @@ Connectors written with the SDK never see this. Frames are a kind, a length and 
 | connector | `{id, result}` or `{id, error: {kind, message, retry_after}}` | its answer; the kind `fault` is an exception the connector didn't expect |
 | IceTune | `{more: id}` | room for one more piece of a held stream |
 | connector | audio frame, end frame | the call's number in 4 bytes, then the audio, at least 1 byte |
-| connector | `{ask, what, args}` | a question: `read` or `list` a file |
-| IceTune | `{answer, result}` or `{answer, error}` | its answer |
+| connector | `{ask, what, args}` | a question: `read` or `list` a file, or `fetch` an address |
+| IceTune | audio frame | a piece of the body that `fetch` brings: the question's number in 4 bytes, then the data |
+| IceTune | `{answer, result}` or `{answer, error}` | its answer, after all pieces |
 | connector | `{log}` | a line for IceTune's log |

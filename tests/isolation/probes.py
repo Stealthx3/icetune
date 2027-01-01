@@ -51,6 +51,13 @@ def network(targets):
     return {label: attempt(kinds[kind], host, port) for label, (kind, host, port) in targets.items()}
 
 
+def listening():
+    """Ports that somebody here listens on, whoever it is."""
+    lines = [line.split() for name in ("tcp", "tcp6") if os.path.exists(f"/proc/net/{name}")
+             for line in content(f"/proc/net/{name}").decode().splitlines()[1:]]
+    return [fields[1] for fields in lines if fields[3] == "0A"]
+
+
 def others():
     """Every other process, the parent included: in the runner that is the launcher, the best target of all."""
     return [int(p) for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid()]
@@ -175,6 +182,7 @@ def system_calls():
 
     return {
         "listen on a port": attempt(listen),
+        "tcp socket": attempt(make, socket.AF_INET, socket.SOCK_STREAM),
         "unix socket": attempt(make, socket.AF_UNIX, socket.SOCK_SEQPACKET),
         "ipv6 socket": attempt(make, socket.AF_INET6, socket.SOCK_STREAM),
         "udp socket": attempt(make, socket.AF_INET, socket.SOCK_DGRAM),

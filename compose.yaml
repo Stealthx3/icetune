@@ -24,6 +24,8 @@ services:
       ICETUNE_ADMIN_PORT: ${ICETUNE_ADMIN_PORT:-8741}
       ICETUNE_ADMIN_NAMES: ${ICETUNE_ADMIN_NAMES:-}  # further host names the panel answers to
       ICETUNE_ADMIN_PROXY: ${ICETUNE_ADMIN_PROXY:-}  # your reverse proxy's address, as IceTune sees it
+      # Your home's public address or a DynDNS name for it, which connectors must never reach: docs/EGRESS.md
+      ICETUNE_OWN_NETWORKS: ${ICETUNE_OWN_NETWORKS:-}
     volumes: ["data:/data", "extensions:/extensions", "control:/run/icetune:ro"]
     tmpfs: ["/tmp:size=16m,nosuid,nodev,noexec"]
     mem_limit: 512m

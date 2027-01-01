@@ -14,9 +14,10 @@ ISRC = re.compile(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")
 MBID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 MBID_OF = {"recording", "track", "release", "release_group", "artist"}
 HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
-# These belong to the connection or to IceTune, not to the connector.
-OWN_HEADERS = {"host", "connection", "content-length", "transfer-encoding", "te", "trailer", "upgrade", "range",
-               "if-range", "expect", "keep-alive", "proxy-authorization", "proxy-connection", "accept-encoding"}
+# What a connector may send. The rest belongs to the connection or to IceTune, or could mislead a server behind a proxy.
+HEADERS = {"accept", "accept-language", "authorization", "client-id", "content-type", "cookie", "if-modified-since",
+           "if-none-match", "origin", "referer", "api-key", "apikey", "token"}
+REFUSED_X = re.compile(r"x-(forwarded|original|rewrite|real|client-ip|http|method|host|proxy|cluster|remote).*")
 
 
 class ResultError(Exception):
@@ -256,8 +257,13 @@ def headers(data) -> dict[str, str]:
     if len(data) > 20:
         raise ResultError("headers: at most 20")
     for name, value in data.items():
-        if not HEADER_NAME.fullmatch(name) or name.lower() in OWN_HEADERS:
+        if not HEADER_NAME.fullmatch(name):
             raise ResultError("headers: a name isn't allowed")
+        low = name.lower()
+        if low not in HEADERS and (not low.startswith("x-") or REFUSED_X.fullmatch(low)):
+            raise ResultError(f"headers: {name} isn't allowed")
         if not isinstance(value, str) or not re.fullmatch(r"[\x20-\x7e]{0,2000}", value):
             raise ResultError("headers: a value isn't allowed")
+    if len({name.lower() for name in data}) < len(data) or sum(len(n) + len(v) for n, v in data.items()) > 8192:
+        raise ResultError("headers: at most 8 KiB, and each name once")
     return dict(data)
