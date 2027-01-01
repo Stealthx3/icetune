@@ -31,7 +31,7 @@ function say(text) {
   $("message").hidden = !text;
 }
 
-async function ask(method, path, body) {
+async function ask(method, path, body, again = true) {
   // Other services on this server get the cookie, too. This key stays with this port, and only both together count.
   const key = localStorage.getItem(KEY) || "";
   const options = { method, cache: "no-store", headers: { "X-IceTune-Key": key } };
@@ -47,25 +47,73 @@ async function ask(method, path, body) {
   }
   const answer = await response.json().catch(() => ({}));
   if (response.status === 401) {
-    if (localStorage.getItem(KEY) === key) localStorage.removeItem(KEY);  // not one that another tab just got
+    const now = localStorage.getItem(KEY) || "";
+    if (now !== key && now && again) return ask(method, path, body, false);  // another tab signed in meanwhile
+    if (now === key) localStorage.removeItem(KEY);
     signedOut();
   }
-  if (!response.ok) throw new Error(answer.error || `IceTune answered ${response.status}.`);
+  if (!response.ok) {
+    throw Object.assign(new Error(answer.error || `IceTune answered ${response.status}.`), { fields: answer.fields });
+  }
   return answer;
+}
+
+const visible = (element) => element.isConnected && element.getClientRects().length > 0;
+let problems = 0;
+
+// Shows what went wrong where it happened: at the fields it is about, or below the form or button.
+function report(element, error) {
+  if (!visible(element)) { say(error.message); return; }
+  const note = (text) => make("p", { class: "problem", role: "alert", id: `problem-${problems += 1}` }, text);
+  const wrong = Object.entries(error.fields || {}).map(([name, text]) =>
+    [element.querySelector(`[data-field="${CSS.escape(name)}"]`), text]);
+  if (!wrong.length || wrong.some(([field]) => !field)) {
+    if (element.matches("form")) element.append(note(error.message));
+    else if (element.closest("li")) element.closest("li").append(note(error.message));
+    else element.after(note(error.message));
+    return;
+  }
+  for (const [field, text] of wrong) {
+    const problem = note(text[0].toUpperCase() + text.slice(1));
+    field.after(problem);
+    field.setAttribute("aria-invalid", "true");
+    field.dataset.described = field.getAttribute("aria-describedby") || "";
+    field.setAttribute("aria-describedby", `${problem.id} ${field.dataset.described}`.trim());
+  }
+  const first = wrong[0][0];
+  (first.matches("fieldset") ? first.querySelector("input") : first).focus();
+}
+
+function forget(element) {
+  const place = element.closest("li, section") || element;
+  place.querySelectorAll("[role=alert].problem").forEach((problem) => problem.remove());
+  place.querySelectorAll("[aria-invalid]").forEach((field) => {
+    field.removeAttribute("aria-invalid");
+    if (field.dataset.described) field.setAttribute("aria-describedby", field.dataset.described);
+    else field.removeAttribute("aria-describedby");
+  });
 }
 
 // Runs what a button or form does, once at a time, and shows what went wrong.
 async function act(element, work) {
   const buttons = element.matches("button") ? [element] : [...element.querySelectorAll("button")];
+  const section = element.closest("section");
   buttons.forEach((button) => { button.disabled = true; });
   say("");
+  forget(element);
+  let problem = null;
   try {
     await work();
   } catch (error) {
-    say(error.message);
-  } finally {
-    buttons.forEach((button) => { button.disabled = false; });
+    problem = error;
   }
+  buttons.forEach((button) => { button.disabled = false; });
+  if (problem) report(element, problem);
+  // Whoever uses the keyboard goes on where they were, or at the section's title if that is gone.
+  if (document.activeElement && document.activeElement !== document.body && visible(document.activeElement)) return;
+  if (buttons[0] && visible(buttons[0])) buttons[0].focus();
+  else if (section && visible(section)) section.querySelector("h2").focus();
+  else $(state ? "apps-title" : "code").focus();
 }
 
 const button = (text, work, label) => make("button", {
@@ -79,7 +127,7 @@ function signedOut() {
     $(id).replaceChildren();
   }
   $("token").hidden = $("new-code").hidden = $("panel").hidden = $("sign-out").hidden = true;
-  $("version").textContent = "";
+  $("version").textContent = $("token-copied").textContent = "";
   $("signing-in").hidden = false;
 }
 
@@ -140,6 +188,7 @@ $("client-form").onsubmit = (event) => {
     const made = await ask("POST", "/api/clients", { name, scopes });
     $("token-for").textContent = `The token for ${name}. Copy it now: it isn't shown again.`;
     $("token-value").textContent = made.token;
+    $("token-copied").textContent = "";
     $("token").hidden = false;
     form.reset();
     form.closest("details").open = false;
@@ -150,14 +199,21 @@ $("client-form").onsubmit = (event) => {
 
 $("token-copy").onclick = () => {
   // The clipboard works only over HTTPS and on the server itself. Elsewhere the token is selected instead.
-  const select = () => getSelection().selectAllChildren($("token-value"));
-  if (navigator.clipboard) navigator.clipboard.writeText($("token-value").textContent).catch(select);
-  else select();
+  const tell = (text) => { $("token-copied").textContent = text; };
+  const select = () => {
+    getSelection().selectAllChildren($("token-value"));
+    tell("The token is selected. Copy it with your browser.");
+  };
+  tell("");
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText($("token-value").textContent).then(() => tell("Copied."), select);
+  } else select();
 };
 
 $("token-done").onclick = () => {
-  $("token-value").textContent = "";
+  $("token-value").textContent = $("token-copied").textContent = "";
   $("token").hidden = true;
+  $("apps-title").focus();
 };
 
 // Connectors
@@ -168,9 +224,9 @@ function fields(prefix, connector, known) {
     const id = `${prefix}-${setting.key}`;
     const value = known?.settings[setting.key] ?? (known ? undefined : setting.default);
     const hint = setting.help ? make("span", { class: "quiet", id: `${id}-help` }, setting.help) : null;
-    const common = { id, "data-key": setting.key, "data-type": setting.type,
+    const common = { id, "data-key": setting.key, "data-type": setting.type, "data-field": `settings.${setting.key}`,
       "aria-describedby": hint ? `${id}-help` : null };
-    let field;
+    let field, clearing = null;
     if (setting.type === "boolean") {
       field = make("select", common, ...[["", "As the connector has it"], ["true", "Yes"], ["false", "No"]].map(
         ([key, text]) => make("option", { value: key, selected: key === String(value ?? "") }, text)));
@@ -185,13 +241,18 @@ function fields(prefix, connector, known) {
         value: secret ? null : value, min: setting.minimum, max: setting.maximum, autocomplete: "off",
         placeholder: set ? "Set. Empty keeps it" : setting.default, required: Boolean(setting.required) && !set
           && setting.default === undefined });
+      if (set && !setting.required) {
+        clearing = make("label", { class: "check" }, make("input", { type: "checkbox", "data-clears": setting.key }),
+          " Remove the one that is set");
+      }
     }
-    return [make("label", { for: id }, setting.label || setting.key), field, hint];
+    return [make("label", { for: id }, setting.label || setting.key), field, hint, clearing];
   });
 }
 
 function entered(form) {
   const values = {};
+  for (const box of form.querySelectorAll("[data-clears]:checked")) values[box.dataset.clears] = null;
   for (const field of form.querySelectorAll("[data-key]")) {
     if (field.value === "") continue;
     const kind = field.dataset.type;
@@ -233,7 +294,8 @@ function change(row, it) {
       await refresh();
     });
   } }, make("label", { for: `change-${it.id}-name` }, "Name"),
-    make("input", { id: `change-${it.id}-name`, name: "name", value: it.name, maxlength: 100, autocomplete: "off" }),
+    make("input", { id: `change-${it.id}-name`, name: "name", "data-field": "name", value: it.name, maxlength: 100,
+      autocomplete: "off" }),
     ...fields(`change-${it.id}`, connectorOf(it), it).filter(Boolean), make("button", {}, "Save and restart it"));
   row.append(form);
   form.elements.name.focus();
@@ -243,7 +305,7 @@ function showAdding([connectors, used]) {
   const free = connectors.filter((it) => it.multiple || !used.includes(it.id));
   $("instance-adding").hidden = !free.length;
   const form = $("instance-form");
-  const choice = make("select", { id: "adding-connector", name: "connector" },
+  const choice = make("select", { id: "adding-connector", name: "connector", "data-field": "connector" },
     ...free.map((it) => make("option", { value: it.id }, it.name)));
   const rest = make("div", {});
   rest.style.display = "contents";
@@ -255,10 +317,11 @@ function showAdding([connectors, used]) {
     rest.replaceChildren(make("span", { class: "quiet" }, connector.summary),
       make("label", { for: "adding-id" }, "Id"),
       make("input", { id: "adding-id", name: "id", value: id, required: true, pattern: "[a-z0-9][a-z0-9\\-]{0,63}",
-        autocomplete: "off", "aria-describedby": "adding-id-help" }),
+        autocomplete: "off", "data-field": "id", "aria-describedby": "adding-id-help" }),
       make("span", { class: "quiet", id: "adding-id-help" }, "a-z, 0-9 and hyphens. It can't be changed later."),
       make("label", { for: "adding-name" }, "Name"),
-      make("input", { id: "adding-name", name: "name", value: connector.name, maxlength: 100, autocomplete: "off" }),
+      make("input", { id: "adding-name", name: "name", "data-field": "name", value: connector.name, maxlength: 100,
+        autocomplete: "off" }),
       ...fields("adding", connector).filter(Boolean));
   };
   choice.onchange = draw;
@@ -292,7 +355,8 @@ function showSessions(sessions) {
 function showLog(log) {
   list("log", log.map((it) => make("li", {},
     make("span", { class: "grow" }, it.what,
-      it.count > 1 ? `, ${it.count} times since ${when(it.since)}` : null, it.about ? ": " : null, it.about ? make("strong", {}, it.about) : null),
+      it.count > 1 ? `, ${it.count} times since ${when(it.since)}` : null,
+      it.about ? ": " : null, it.about ? make("strong", {}, it.about) : null),
     make("span", { class: "quiet" }, `${it.who || "not signed in"}, ${when(it.at)}`))), "Nothing yet.");
 }
 
@@ -327,9 +391,22 @@ $("code-form").onsubmit = (event) => {
   });
 };
 
-refresh().catch((error) => { if (!$("panel").hidden || $("signing-in").hidden) say(error.message); });
+// Another tab signed in: this one is in, too.
+addEventListener("storage", (event) => {
+  if (event.key === KEY && event.newValue && !state) {
+    refresh().then(() => { say(""); $("apps-title").focus(); }, (error) => say(error.message));
+  }
+});
+
+refresh().catch((error) => {
+  if ($("signing-in").hidden) say(error.message);
+  else $("code").focus();
+});
 setInterval(() => {
   // Looking on isn't use: an open page that nobody touches doesn't keep the session alive.
   if (state && !document.hidden) refresh(true).then(
-    () => { if ($("message").textContent === GONE) say(""); }, (error) => say(error.message));
+    () => { if ($("message").textContent === GONE) say(""); }, (error) => {
+      say(error.message);
+      if (!state) $("code").focus();
+    });
 }, EVERY);

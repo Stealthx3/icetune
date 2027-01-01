@@ -19,7 +19,7 @@
   <noscript><p>The panel needs JavaScript. It loads nothing from other hosts.</p></noscript>
 
   <section id="signing-in" aria-labelledby="signing-in-title" hidden>
-    <h2 id="signing-in-title">Sign in</h2>
+    <h2 id="signing-in-title" tabindex="-1">Sign in</h2>
     <p>Get a code on the server. It works once, for 15 minutes:</p>
     <pre>docker compose exec icetune python -m icetune admin code</pre>
     <form id="code-form">
@@ -34,7 +34,7 @@
     <p id="warning" hidden></p>
 
     <section aria-labelledby="apps-title">
-      <h2 id="apps-title">Apps</h2>
+      <h2 id="apps-title" tabindex="-1">Apps</h2>
       <p>Each app that plays from IceTune gets a token of its own.</p>
       <div id="clients"></div>
       <div id="token" role="status" hidden>
@@ -42,20 +42,21 @@
         <pre id="token-value"></pre>
         <button id="token-copy" type="button">Copy</button>
         <button id="token-done" type="button">Done</button>
+        <span id="token-copied" role="status"></span>
       </div>
       <details>
         <summary>Add an app</summary>
         <form id="client-form">
           <label for="client-name">Name</label>
-          <input id="client-name" name="name" required maxlength="100" autocomplete="off">
-          <fieldset><legend>It may use</legend><div id="scopes"></div></fieldset>
+          <input id="client-name" name="name" data-field="name" required maxlength="100" autocomplete="off">
+          <fieldset data-field="scopes"><legend>It may use</legend><div id="scopes"></div></fieldset>
           <button>Add app</button>
         </form>
       </details>
     </section>
 
     <section aria-labelledby="connectors-title">
-      <h2 id="connectors-title">Connectors</h2>
+      <h2 id="connectors-title" tabindex="-1">Connectors</h2>
       <p id="runner" hidden>The connector runner can't be reached, so no connector runs. Its log says why:
         <code>docker compose logs runner</code></p>
       <div id="instances"></div>
@@ -66,7 +67,7 @@
     </section>
 
     <section aria-labelledby="sessions-title">
-      <h2 id="sessions-title">Signed-in browsers</h2>
+      <h2 id="sessions-title" tabindex="-1">Signed-in browsers</h2>
       <p>A browser stays signed in for 30 days after its last use, and for 90 at most.</p>
       <div id="sessions"></div>
       <p id="new-code" role="status" hidden></p>

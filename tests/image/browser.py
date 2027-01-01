@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
+TAB, ENTER = "\ue004", "\ue007"
 DRIVER = "http://127.0.0.1:19515"
 
 
@@ -65,6 +66,14 @@ class Browser:
     def text(self, id) -> str:
         return self.ask("GET", f"/element/{self.find(f'//*[@id={id!r}]')}/text")
 
+    def focus(self) -> str:
+        return self.run("return document.activeElement.id")
+
+    def keys(self, *keys):
+        """Real key presses, wherever the focus is."""
+        self.ask("POST", "/actions", {"actions": [{"type": "key", "id": "keys", "actions": [
+            {"type": kind, "value": key} for key in keys for kind in ("keyDown", "keyUp")]}]})
+
     def yes(self):
         self.ask("POST", "/alert/accept")
 
@@ -107,14 +116,15 @@ def test(name, use, check):
         driver.wait(10)
 
 
-def panel(page, address, code, check, status_with):
+def panel(page, address, new_code, check, status_with):
     """`status_with(token)` asks the client API."""
     page.ask("POST", "/url", {"url": address})
     page.write("code", "WRONG-CODE")
     page.press("Sign in")
-    check("browser: a wrong code is refused", "wrong" in page.text("message"))
+    check("browser: a wrong code is refused", "wrong" in page.ask(
+        "GET", f"/element/{page.find('//form//p[@role=\"alert\"]')}/text"))
     page.look("panel-1-sign-in")
-    page.write("code", code.lower())
+    page.write("code", new_code().lower())
     page.press("Sign in")
     page.find("//li[contains(., 'Test files')]//*[contains(@class, 'ok')]")
     check("browser: the right one signs in, and the connector is shown as ok", True)
@@ -123,12 +133,20 @@ def panel(page, address, code, check, status_with):
     check("browser: the page keeps a key of its own", page.run("return localStorage.length") == 1)
     page.click("//summary[.='Add an app']")
     name = "<img src=x onerror=alert(1)>"
+    page.write("client-name", "   ")
+    page.press("Add app")
+    page.find("//input[@id='client-name' and @aria-invalid='true']/following-sibling::p[1][@role='alert']")
+    check("browser: an error is shown at its field, which has the focus", page.focus() == "client-name", page.focus())
+    page.look("panel-7-error")
     page.write("client-name", name)
     page.press("Add app")
     token = page.text("token-value")
     check("browser: a new app's token works", status_with(token) == 200)
     check("browser: its name is shown as text", name in page.text("clients"))
     page.look("panel-2-token")
+    page.press("Copy")
+    page.find("//*[@id='token-copied' and string-length() > 5]")
+    check("browser: copying says what it did", True)
     page.press("Done")
     page.ask("POST", "/refresh")
     page.find(f"//li[contains(., '{name}')]")
@@ -137,6 +155,7 @@ def panel(page, address, code, check, status_with):
     page.yes()
     page.find("//*[@id='log']//li[contains(., 'removed an app')]")
     check("browser: removing the app ends its token", status_with(token) == 401)
+    check("browser: the focus then is on the list's title", page.focus() == "apps-title", page.focus())
 
     page.press("Change Test files")
     page.write("change-fixture-name", "My files")
@@ -162,14 +181,30 @@ def panel(page, address, code, check, status_with):
     page.find("//input[@id='code']")
     check("browser: signing out does", page.run("return document.getElementById('clients').innerText") == ""
           and page.run("return localStorage.length") == 0)
+
+    first = page.ask("GET", "/window")
+    page.ask("POST", "/window", {"handle": page.ask("POST", "/window/new", {"type": "tab"})["handle"]})
+    page.ask("POST", "/url", {"url": address})
+    page.find("//input[@id='code']")
+    check("browser: the code field has the focus", page.focus() == "code", page.focus())
+    page.keys(*new_code(), ENTER)
+    page.find("//h2[@id='apps-title']")
+    check("browser: signing in works by keyboard alone, and goes on at the first title", page.focus() == "apps-title",
+          page.focus())
+    page.keys(*[TAB] * 2, ENTER)  # past the one app's button, to "Add an app"
+    page.find("//input[@id='client-name']")
+    check("browser: and so does the page behind it", True)
+    page.ask("POST", "/window", {"handle": first})
+    page.find("//h2[@id='apps-title']")
+    check("browser: the other tab is signed in without being reloaded", True)
     silent(page, check)
 
 
 def silent(page, check):
-    """Refused codes and tokens are expected. Anything else, such as something that the page's content policy blocks,
+    """Refused codes, tokens and names are expected. Anything else, such as what the content policy blocks,
     isn't."""
     said = [line["message"] for line in page.ask("POST", "/se/log", {"type": "browser"})]
-    other = [line for line in said if not any(f"status of {n}" in line for n in (401, 403))]
+    other = [line for line in said if not any(f"status of {n}" in line for n in (400, 401, 403))]
     check("browser: no error on the page", not other, other)
 
 

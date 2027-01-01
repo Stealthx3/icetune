@@ -38,15 +38,21 @@ SECURE = web.RequestKey("secure", bool)  # whether the browser used HTTPS
 
 
 class Refused(Exception):
-    def __init__(self, status: int, text: str):
+    def __init__(self, status: int, text: str, fields: dict | None = None):
+        """`fields` says what is wrong with single ones, so that the page can show it there."""
         super().__init__(text)
-        self.status, self.text = status, text
+        self.status, self.answer = status, {"error": text} | ({"fields": fields} if fields else {})
+
+
+def unfit(fields: dict[str, str]) -> Refused:
+    return Refused(400, "; ".join(f"{name.removeprefix('settings.')}: {wrong}" for name, wrong in fields.items()),
+                   fields)
 
 
 def text(data: dict, name: str, most: int = 100) -> str:
     value = data.get(name)
     if not isinstance(value, str) or not (value := clean(value)) or len(value) > most:
-        raise Refused(400, f"{name}: must be 1 to {most} characters")
+        raise unfit({name: f"must be 1 to {most} characters"})
     return value
 
 
@@ -109,7 +115,7 @@ class Panel:
             request[SECURE] = scheme == "https"
             response = await handler(request)
         except Refused as err:
-            response = web.json_response({"error": err.text}, status=err.status)
+            response = web.json_response(err.answer, status=err.status)
         except web.HTTPException as err:
             response = web.json_response({"error": err.reason}, status=err.status)
             if "Allow" in err.headers:
@@ -260,7 +266,7 @@ class Panel:
         name, scopes = text(data, "name"), data.get("scopes")
         if not isinstance(scopes, list) or not scopes or not all(s in SCOPES for s in scopes if isinstance(s, str)) \
                 or not all(isinstance(s, str) for s in scopes):
-            raise Refused(400, "scopes: choose at least one")
+            raise unfit({"scopes": "choose at least one"})
         client, token = self.config.add_client(name, scopes)
         self.admins.note(session.id, "added an app", f"{name} ({', '.join(client.scopes)})")
         return web.json_response({"id": client.id, "token": token})
@@ -275,36 +281,37 @@ class Panel:
     # Connector instances
 
     def wanted(self, data: dict, manifest, before: dict) -> tuple[str | None, dict]:
-        """Name and settings as the form sends them. An empty field counts as not set, a secret that isn't sent stays as
-        it was."""
+        """Name and settings as the form sends them. An empty field counts as not set. A secret that isn't sent stays as
+        it was; one sent empty is removed."""
         values = data.get("settings")
         if not isinstance(values, dict):
-            raise Refused(400, "settings: must be an object")
+            raise unfit({"settings": "must be an object"})
         kept = {key: before[key] for key in self.secret_keys(manifest) if key in before and key not in values}
         values = {key: value for key, value in values.items() if value not in (None, "")} | kept
         try:
             settings.resolve(manifest, values)
         except settings.SettingsError as err:
-            raise Refused(400, str(err)) from None
+            raise unfit({f"settings.{key}": wrong for key, _, wrong in (
+                problem.partition(": ") for problem in err.problems)}) from None
         return text(data, "name") if data.get("name") else None, values
 
     async def add_instance(self, request, session):
         data = await self.wish(request)
         id, manifest = data.get("id"), self.connectors.get(str(data.get("connector")))
         if not isinstance(id, str) or not INSTANCE.fullmatch(id):
-            raise Refused(400, "id: must be 1 to 64 of a-z, 0-9 and hyphens")
+            raise unfit({"id": "must be 1 to 64 of a-z, 0-9 and hyphens"})
         if not manifest:
-            raise Refused(400, "connector: there is no such connector")
+            raise unfit({"connector": "there is no such connector"})
         async with self.one_change(request):
             if not manifest.multiple and any(i.connector == manifest.id for i in self.config.instances()):
                 raise Refused(409, f"{manifest.name} can be set up only once.")
             name, values = self.wanted(data, manifest, {})
             if id in self.supervisor.instances:
-                raise Refused(409, "That id is taken.")
+                raise Refused(409, "That id is taken.", {"id": "is taken"})
             try:
                 self.config.add_instance(id, manifest.id, name, values)
             except sqlite3.IntegrityError:
-                raise Refused(409, "That id is taken.") from None
+                raise Refused(409, "That id is taken.", {"id": "is taken"}) from None
             self.supervisor.add(id, manifest, values).title = name or manifest.name
         self.admins.note(session.id, "added a connector", f"{id} ({manifest.id})")
         return web.json_response({})
