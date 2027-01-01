@@ -32,6 +32,7 @@ HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 clock = time.monotonic
+SECURE = web.RequestKey("secure", bool)  # whether the browser used HTTPS
 
 
 class Refused(Exception):
@@ -45,6 +46,21 @@ def text(data: dict, name: str, most: int = 100) -> str:
     if not isinstance(value, str) or not (value := clean(value)) or len(value) > most:
         raise Refused(400, f"{name}: must be 1 to {most} characters")
     return value
+
+
+# The first that fits: most browsers also name the ones they descend from.
+BROWSERS = (("Edg", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"), ("Chrome/", "Chrome"),
+            ("CriOS/", "Chrome"), ("Safari/", "Safari"))
+SYSTEMS = (("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("Windows", "Windows"), ("Mac OS", "macOS"),
+           ("CrOS", "ChromeOS"), ("Linux", "Linux"))
+
+
+def browser_name(agent: str) -> str:
+    """Enough to tell one's own browsers apart."""
+    def first(names):
+        return next((name for mark, name in names if mark in agent), None)
+
+    return " on ".join(filter(None, (first(BROWSERS), first(SYSTEMS)))) or clean(agent)[:60] or "unknown browser"
 
 
 class Panel:
@@ -88,7 +104,7 @@ class Panel:
             if request.method not in ("GET", "HEAD") and request.headers.getall("Origin", []) != [f"{scheme}://{host}"]:
                 raise Refused(403, "This request didn't come from the panel's own page. Behind a reverse proxy, check "
                                    "ICETUNE_ADMIN_PROXY and the headers it sends (docs/ADMIN.md).")
-            request["secure"] = scheme == "https"
+            request[SECURE] = scheme == "https"
             response = await handler(request)
         except Refused as err:
             response = web.json_response({"error": err.text}, status=err.status)
@@ -108,7 +124,7 @@ class Panel:
     @staticmethod
     def cookie(request) -> str:
         """The prefix makes browsers refuse the cookie from anyone but this host over HTTPS."""
-        return "__Host-icetune_admin" if request["secure"] else "icetune_admin"
+        return "__Host-icetune_admin" if request[SECURE] else "icetune_admin"
 
     def signed_in(self, handler):
         """`handler(request, session)` for signed-in browsers."""
@@ -145,7 +161,7 @@ class Panel:
         strangers from guessing is its 80 random bits; the limit keeps their work and the log small."""
         data = await self.body(request)
         code = data.get("code")
-        browser = clean(request.headers.get("User-Agent", ""))[:200] or "unknown"
+        browser = browser_name(request.headers.get("User-Agent", ""))
         secret = self.admins.sign_in(code, browser) if isinstance(code, str) and len(code) <= 100 else None
         if not secret:
             now = clock()
@@ -157,7 +173,7 @@ class Panel:
             raise Refused(403, "That code is wrong, used or older than 15 minutes.")
         response = web.json_response({})
         response.set_cookie(self.cookie(request), secret, max_age=LIFE, httponly=True, samesite="Strict",
-                            secure=request["secure"], path="/")
+                            secure=request[SECURE], path="/")
         return response
 
     async def new_code(self, _request, session):
@@ -169,7 +185,7 @@ class Panel:
             raise Refused(404, "This session has ended already.")
         response = web.json_response({})
         if id in ("mine", session.id):
-            response.del_cookie(self.cookie(request), path="/", secure=request["secure"], httponly=True,
+            response.del_cookie(self.cookie(request), path="/", secure=request[SECURE], httponly=True,
                                 samesite="Strict")
         return response
 
@@ -182,7 +198,7 @@ class Panel:
         kept = {wanted.id: wanted for wanted in self.config.instances()}
         return web.json_response({
             "version": icetune.__version__,
-            "warning": None if request["secure"] or self.reach.local else PLAIN,
+            "warning": None if request[SECURE] or self.reach.local else PLAIN,
             "runner": "ok" if self.supervisor.launcher else "failed",
             "scopes": SCOPES,
             "clients": [{"id": c.id, "name": c.name, "scopes": c.scopes} for c in self.config.clients()],

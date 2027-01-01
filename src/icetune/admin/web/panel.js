@@ -284,9 +284,9 @@ function showSessions(sessions) {
 }
 
 function showLog(log) {
-  const row = (tag, ...cells) => make("tr", {}, ...cells.map((cell) => make(tag, {}, cell)));
-  $("log").replaceChildren(make("table", {}, make("thead", {}, row("th", "When", "Who", "What", "About")),
-    make("tbody", {}, ...log.map((it) => row("td", when(it.at), it.who || "not signed in", it.what, it.about)))));
+  list("log", log.map((it) => make("li", {},
+    make("span", { class: "grow" }, it.what, it.about ? ": " : null, it.about ? make("strong", {}, it.about) : null),
+    make("span", { class: "quiet" }, `${it.who || "not signed in"}, ${when(it.at)}`))), "Nothing yet.");
 }
 
 $("make-code").onclick = (event) => act(event.currentTarget, async () => {

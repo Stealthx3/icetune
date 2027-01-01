@@ -283,8 +283,8 @@ def main():
     token = setting_up()
     until("starts with a connector", "ok")
     ids = playing(token)
-    panel()
     closed()
+    panel()
     content()
 
     compose("stop", "runner")

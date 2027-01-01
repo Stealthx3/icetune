@@ -4,6 +4,7 @@ import asyncio
 import re
 
 import pytest
+from aiohttp import DummyCookieJar
 from aiohttp.test_utils import TestClient
 from test_api import SHELF, SHELVES, Http, OnShelf, lab, until  # noqa: F401 - lab is a fixture
 
@@ -64,7 +65,7 @@ def panel(lab, monkeypatch):  # noqa: F811
         async def inner(it):
             admin = server.Panel(it.config, it.sup, Reach.of(env))
             admin.connectors |= {"shelf": SHELF, "keyed": KEYED}
-            async with TestClient(Http(admin.app())) as http:
+            async with TestClient(Http(admin.app()), cookie_jar=DummyCookieJar()) as http:
                 await test(Browser(it, admin, http))
 
         lab(inner)
@@ -375,6 +376,15 @@ def test_the_log_stays_small(tmp_path, monkeypatch):
     log = admins.log()
     assert [line["what"] for line in log] == ["n8", "n7", "n6", "n5", "n4"] and len(log[0]["about"]) == 200
     config.close()
+
+
+@pytest.mark.parametrize("agent, name", [
+    ("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", "Firefox on Linux"),
+    ("Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/150.0 Mobile Safari/537.36", "Chrome on Android"),
+    ("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/150.0 Safari/537.36 Edg/150.0", "Edge on Windows"),
+    ("curl/8", "curl/8"), ("", "unknown browser")])
+def test_browsers_have_readable_names(agent, name):
+    assert server.browser_name(agent) == name
 
 
 def test_the_page_loads_nothing_from_elsewhere():

@@ -37,7 +37,5 @@ pre { background: var(--soft); padding: .6rem .8rem; border-radius: .35rem; whit
 #message, #warning, #runner, #token { border: 1px solid var(--line); border-left: 4px solid var(--accent);
   border-radius: .35rem; padding: .6rem .8rem; }
 #message, #runner { border-left-color: var(--bad); }
-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
-th, td { text-align: left; vertical-align: top; padding: .3rem .5rem .3rem 0; border-bottom: 1px solid var(--line);
-  overflow-wrap: anywhere; }
-#log { overflow-x: auto; }
+#log { font-size: .9rem; }
+#log .list > li { padding: .35rem .8rem; }
