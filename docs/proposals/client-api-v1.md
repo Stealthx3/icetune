@@ -43,7 +43,7 @@ the server would have settled them by accident. Each is cheap now and expensive 
 | An item or folder while its source is away | `GET /items/{id}` answers from IceTune's register, without the sources it can't reach. Browsing it or asking for its metadata gets 502, or 409 `no-source` if the source is gone for longer | the same reason; the title is known, its children aren't |
 | Cursors | reusable for an hour; after a restart 410 `cursor-expired` | a lost answer can be asked for again. The place in every instance's list doesn't fit into the address, so IceTune keeps it |
 | Stream URLs after a restart | 410 `stream-ended`, as for one that ended | IceTune can't tell the two apart, and the app does the same for both: resolve again |
-| How long an answer takes | at most 10 seconds per instance in a search or browse, 20 otherwise; apps wait 30 | one slow source must not hold up the others, and an app needs a number |
+| How long an answer takes | every answer begins within 25 seconds, `resolve` and the first byte of a stream included; apps wait 30. Search and the top level ask all instances at the same time, 10 seconds each. Where sources are asked in order, each gets 10, an only source 20 | limits per source add up: three dead ones in a row would take 30 to 60 seconds. An app needs one number that always holds |
 | Unknown parts of the source format | a hyphen: `mp3/-/-`; lower-case letters and digits only | the text comes from a connector and ends up in a header |
 | Media type of audio | from IceTune's own list, with `nosniff` | otherwise a connector could make IceTune serve a web page from its own address |
 | Art ids | name an image at the source; the `ETag` names its content | IceTune would have to fetch every image to promise "always the same image" |
@@ -56,9 +56,9 @@ Also new: tokens begin with `itk_`, so that secret scanners find them. They hold
 after wrong ones, which behind a reverse proxy would lock out everybody. Fields that are always sent are now marked as
 required. New problem type: `method-not-allowed`.
 
-**One point to weigh:** a list entry has no artist, album or track number of its own, only `subtitle`. An app that wants
-them asks for each item's metadata. I left it so, because F2's item schema and change feed bring them, and new optional
-fields break nothing.
+**Left to F2:** a list entry has no artist, album or track number of its own, only `subtitle`. An app that wants
+them asks for each item's metadata. F2's item schema adds them as optional fields of list entries, which breaks nothing,
+before the first client app is built: an app that shows 500 tracks must not need 500 requests.
 
 ## Main choices
 

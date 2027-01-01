@@ -23,8 +23,9 @@ info:
     - A page may hold fewer items than `limit`, even none. Only `next: null` is the end of a list.
     - An empty page and a failure never look alike: when no connector instance could answer, the request fails with
       502 `source-failed` (or 429 `rate-limited`) instead of returning an empty list.
-    - Wait at least 30 seconds for an answer. IceTune gives each connector instance 10 seconds in a search or browse,
-      and 20 in every other request.
+    - IceTune begins every answer within 25 seconds, however many connector instances it has to ask, so wait 30. That
+      includes resolve and the first byte of a stream or file; how long the audio then takes isn't limited by this.
+      What didn't make it in time is named in errors, or the request fails with 502 `source-failed` if nothing did.
     - Any operation under /api/v1 may answer 429. Without a `Retry-After`, wait longer each time.
     - IceTune ignores query parameters and body fields it doesn't know. It refuses a known one that is sent twice or
       doesn't fit (400 `invalid-request`).
@@ -159,8 +160,8 @@ paths:
       summary: Search every connector instance this client may use
       description: >-
         Instances that can't search are left out. Each instance's results keep its order, and the instances take turns
-        in the administrator's order. An instance that fails or needs more than 10 seconds is named in errors; if none
-        could answer, the request fails with 502, or 429 when all of them asked to wait.
+        in the administrator's order. All are asked at the same time. One that fails or needs more than 10 seconds is
+        named in errors; if none could answer, the request fails with 502, or 429 when all of them asked to wait.
       parameters:
         - $ref: "#/components/parameters/User"
         - name: q
@@ -214,8 +215,9 @@ paths:
       operationId: browse
       summary: Browse the top level of every connector instance, or the children of one item
       description: >-
-        The top level lists one instance after the other, in the administrator's order; failures are reported as in
-        search. The children of an item come from the first of its sources that answers. An item that isn't browsable
+        The top level lists one instance after the other, in the administrator's order. All are asked at the same time,
+        and failures are reported as in search. The children of an item come from the first of its sources that
+        answers: each gets 10 seconds, an only source 20, and all together 25. An item that isn't browsable
         has none (200, no items). A parent without a source for now gets 409 no-source, so that it is never mistaken
         for an empty one.
       parameters:
@@ -300,7 +302,8 @@ paths:
       operationId: getMetadata
       summary: Tags, identifiers, art and lyrics for an item
       description: >-
-        The source's own tags, asked from the item's connector or taken from IceTune's cache. What other services add
+        The source's own tags, asked from the item's connector or taken from IceTune's cache. Several sources are asked
+        in order, with the same limits as in browse. What other services add
         (F3) comes from the cache only: it is looked up in the background, never during this request.
       responses:
         "200":
@@ -382,7 +385,8 @@ paths:
         new range requests) until it ends: after its idle time without use, or at `ends_at` whatever happens. An open
         response counts as use, so idle time starts when the last one closes. Then resolve again. It also ends at once when the token is revoked or loses its stream
         scope, when the user is no longer mapped to the client, or when the user may no longer use the connector
-        instance that serves it. An item with no source for now gets 409 no-source.
+        instance that serves it. An item with no source for now gets 409 no-source. Sources are asked in order, with
+        the same limits as in browse: each gets 10 seconds, an only source 20, and all together 25.
       security:
         - clientToken: [stream]
       requestBody:
@@ -432,7 +436,8 @@ paths:
         live streams), `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; IceTune redacts the capability
         in its logs. Live streams ignore Range. A restart of IceTune ends every stream URL, and an id it doesn't know
         gets 410 stream-ended like one that has ended. At most 4 responses may be open for one URL; another gets 429
-        rate-limited. HEAD doesn't count as use and doesn't open the source.
+        rate-limited. HEAD doesn't count as use and doesn't open the source. The first byte comes within 25 seconds,
+        or the request fails with 502; a live stream that then falls silent for 30 seconds ends.
       security:
         - {}
       parameters:
