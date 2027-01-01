@@ -518,15 +518,22 @@ async def live(writer):
     await asyncio.sleep(20)
 
 
-def test_one_instance_can_t_take_every_connection(world):
+@pytest.mark.parametrize("share, fine", [(gateway.SHARE, True), (gateway.MAX_CONNECTIONS, False)])
+def test_one_instance_can_t_take_every_connection(world, monkeypatch, share, fine):
+    """The second case is the control: without a share of its own, one does."""
+    monkeypatch.setattr(gateway, "SHARE", share)
+
     async def test(it):
         it.pages["/live"] = live
         greedy, opened = it.line(), []
-        with pytest.raises(GatewayError, match="connections to"):
+        with pytest.raises(GatewayError) as caught:
             for _ in range(gateway.MAX_CONNECTIONS + 1):
                 opened.append(await greedy.content("http://radio.example.com/live", {}))
-        assert len(opened) >= 8  # as many as a connector's questions at once
-        assert (await it.fetch())[1] == b"hello"  # another instance, and the same address
+        assert "connections to" in caught.value.reason and len(opened) == share > 8  # a connector's questions at once
+        if fine:
+            assert (await it.fetch())[1] == b"hello"  # another instance, and the same address
+        else:
+            await it.refused(match="connections to")
         for one in opened:
             one.close()
 
