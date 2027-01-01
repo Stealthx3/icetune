@@ -216,9 +216,10 @@ def test_a_list_that_lost_entries_is_partial(lab):  # noqa: F811
 def test_a_list_that_lost_all_its_entries_starts_again(lab):  # noqa: F811
     async def test(it):
         await it.shelf("one", "a", "b")
-        page = await it.good("/api/v1/search?q=x&limit=1")
+        await it.shelf("two", "c", "d")
+        page = await it.good("/api/v1/search?q=x&limit=2")  # the list holds b and d for its next page
         it.register.db.execute("DELETE FROM items")
-        assert await it.problem(f"/api/v1/search?q=x&limit=1&cursor={page['next']}") == "cursor-expired"
+        assert await it.problem(f"/api/v1/search?q=x&limit=2&cursor={page['next']}") == "cursor-expired"
 
     lab(test)
 

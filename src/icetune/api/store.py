@@ -242,13 +242,8 @@ def copy(path: Path, to: Path, progress: Progress):
 
 def run(db: sqlite3.Connection, script: str):
     """Like executescript, but inside a transaction."""
-    statement = ""
-    for piece in script.split(";"):
-        statement += piece + ";"
-        if sqlite3.complete_statement(statement):  # a trigger holds further ones
-            if statement.strip(" \n;"):
-                db.execute(statement)
-            statement = ""
+    for statement in filter(str.strip, script.split(";")):
+        db.execute(statement)
 
 
 class Store:
@@ -508,21 +503,6 @@ class Register(Store):
             CREATE TABLE IF NOT EXISTS art (
                 id TEXT PRIMARY KEY, instance TEXT NOT NULL, path TEXT NOT NULL,
                 connector TEXT NOT NULL DEFAULT '') STRICT;
-            CREATE TRIGGER IF NOT EXISTS items_come AFTER INSERT ON items BEGIN
-                INSERT INTO sizes VALUES (new.instance, new.kept, 1, new.size)
-                    ON CONFLICT DO UPDATE SET entries = entries + 1, bytes = bytes + new.size;
-            END;
-            CREATE TRIGGER IF NOT EXISTS items_go AFTER DELETE ON items BEGIN
-                UPDATE sizes SET entries = entries - 1, bytes = bytes - old.size
-                    WHERE instance = old.instance AND kept = old.kept;
-            END;
-            CREATE TRIGGER IF NOT EXISTS items_change AFTER UPDATE OF kept, size ON items
-                WHEN old.kept <> new.kept OR old.size <> new.size BEGIN
-                UPDATE sizes SET entries = entries - 1, bytes = bytes - old.size
-                    WHERE instance = old.instance AND kept = old.kept;
-                INSERT INTO sizes VALUES (new.instance, new.kept, 1, new.size)
-                    ON CONFLICT DO UPDATE SET entries = entries + 1, bytes = bytes + new.size;
-            END;
         """, {1: "ALTER TABLE items ADD COLUMN cluster TEXT NOT NULL DEFAULT ''; UPDATE items SET cluster = id;",
               2: to_3}))
         self.full = False  # whether new entries are refused, because what apps use takes the room
@@ -544,8 +524,9 @@ class Register(Store):
             rows[id] = (id, instance, key, text, id, connector, picture, today, size)
             art[id] = (picture, instance, path, connector)
         with at_once(self.db):
-            before = dict(self.db.execute(
-                "SELECT id, art FROM items WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),)))
+            before = {id: row for id, *row in self.db.execute(
+                "SELECT id, art, kept, size FROM items WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(ids),))}
             new = [id for id in rows if id not in before]
             # Above the limit, room is being made; what comes in until then has to stop somewhere, too
             room = 0 if self.full or self.bytes() > MAX_BYTES * 1.02 else MAX_ENTRIES + SLACK - self.entries()
@@ -559,7 +540,9 @@ class Register(Store):
                 WHERE item <> excluded.item OR gone OR seen < excluded.seen""", rows.values())
             self.db.executemany("INSERT INTO art VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
                                 [picture for picture in art.values() if picture[0]])
-            self._drop_art({old for id, old in before.items() if old != art[id][0]})
+            self._drop_art({old for id, (old, _, _) in before.items() if old != art[id][0]})
+            self._count((instance, before[id][1], 0, row[-1] - before[id][2]) if id in before else (
+                instance, 0, 1, row[-1]) for id, row in rows.items())
         return [self.item(id) for id in ids]
 
     # Its size
@@ -575,6 +558,24 @@ class Register(Store):
 
     def over(self, part: float = 1) -> bool:
         return self.entries() > MAX_ENTRIES * part or self.bytes() > MAX_BYTES * part
+
+    def _count(self, changes):
+        """Keep `sizes` right, with (instance, kept, entries more, bytes more). In the transaction of the change."""
+        sums = {}
+        for instance, kept, entries, size in changes:
+            total = sums.setdefault((instance, kept), [0, 0])
+            total[0] += entries
+            total[1] += size
+        self.db.executemany("INSERT INTO sizes VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET "
+                            "entries = entries + excluded.entries, bytes = bytes + excluded.bytes",
+                            [(*key, *total) for key, total in sums.items() if any(total)])
+
+    def _keep(self, cluster: str):
+        """In a transaction."""
+        loose = self.db.execute("SELECT instance, size FROM items WHERE cluster = ? AND NOT kept",
+                                (cluster,)).fetchall()
+        self.db.execute("UPDATE items SET kept = 1 WHERE cluster = ? AND NOT kept", (cluster,))
+        self._count(change for instance, size in loose for change in ((instance, 0, -1, -size), (instance, 1, 1, size)))
 
     def measure(self):
         """See whether what apps use has left enough room for anything new."""
@@ -597,11 +598,12 @@ class Register(Store):
         if not most:
             return False
         found = self.db.execute(
-            "SELECT id, art FROM items WHERE instance = ? AND kept = 0 ORDER BY seen, rowid LIMIT ?",
+            "SELECT id, art, size FROM items WHERE instance = ? AND kept = 0 ORDER BY seen, rowid LIMIT ?",
             (most[0], PIECE if large else min(PIECE, many))).fetchall()
         with at_once(self.db):
-            self.db.executemany("DELETE FROM items WHERE id = ?", [(id,) for id, _ in found])
-            self._drop_art({art for _, art in found})
+            self.db.executemany("DELETE FROM items WHERE id = ?", [(id,) for id, _, _ in found])
+            self._drop_art({art for _, art, _ in found})
+            self._count((most[0], 0, -1, -size) for _, _, size in found)
         return True
 
     def _drop_art(self, ids: set):
@@ -628,7 +630,8 @@ class Register(Store):
         known = self.item(id)
         if known and self.db.execute("SELECT 1 FROM items WHERE cluster = ? AND NOT kept", (known.id,)).fetchone():
             with contextlib.suppress(sqlite3.OperationalError):  # a full disk mustn't stop anybody from playing
-                self.db.execute("UPDATE items SET kept = 1 WHERE cluster = ?", (known.id,))
+                with at_once(self.db):
+                    self._keep(known.id)
                 self.measure()
         return known
 
@@ -652,7 +655,8 @@ class Register(Store):
                 raise ValueError("only items of one kind can be joined")
             first, second = sorted((it.id for it in items), key=lambda id: self.db.execute(
                 "SELECT rowid FROM items WHERE id = ?", (id,)).fetchone())
-            self.db.execute("UPDATE items SET cluster = ?1, kept = 1 WHERE cluster IN (?1, ?2)", (first, second))
+            self.db.execute("UPDATE items SET cluster = ? WHERE cluster = ?", (first, second))
+            self._keep(first)
         self.measure()
         return self.item(first)
 
