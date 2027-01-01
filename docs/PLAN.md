@@ -16,9 +16,10 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       a positive control for every refusal (`docs/RUNNER.md`, `tests/isolation`)
 - [ ] IceTune Docker image: Python, read-only root filesystem; a third-party notice, with the licence text of the
       Public Suffix List package (MPL-2.0) and where its source is. Each release raises that package
-- [ ] Client API, OpenAPI, versioned in the URL (`/api/v1`): search, resolve, import, metadata, segments, downloads and
-      recordings; the source format on every stream
-- [ ] A token per client
+- [x] Client API, OpenAPI, versioned in the URL (`/api/v1`): search, resolve, import, metadata, segments, downloads and
+      recordings; the source format on every stream. Import, segments, downloads and recordings answer 501 until F3 and
+      F4, as the contract says
+- [x] A token per client
 - [x] Connector runtime, manifest format and SDK, with capability flags (search, browse, resolve, live, download,
       import; the last two get their operations in F4 and F3)
 - [x] Fixture provider as the first connector (local test files with known tags)
@@ -32,10 +33,11 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Canonical item schema (ISRC and MBID clusters, per-connector mappings). It adds artist, album and track number as
       optional fields of list entries, not only in the change feed, before the first client app is built
 - [ ] Per-user library manifest with a change feed clients sync from
-- [ ] Tokened stream endpoint: reports the source format, accepts a requested output format
+- [ ] Tokened stream endpoint (F1 has it for files and held streams; addresses need the gateway): reports the source format, accepts a requested output format
 - [ ] Play-time source selection with runtime fallback to the next source
 - [ ] Radio tuner: M3U and XMLTV radio lists in, one shared upstream connection per station, one M3U playlist out with
       a built-in XMLTV guide
+- [ ] Artwork behind an address: the register must not keep one that holds a key
 - [ ] Egress gateway, first part: declared and open hosts, address checks with pinning, and every redirect checked
       again (the playlists connector needs them; ruling of 31 Dec). Each declared port belongs to its own scheme:
       without `ports`, https goes to 443 only and http to 80 only. For a host with both schemes and its own `ports`, the
@@ -44,6 +46,11 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       connector's headers may go over `http` to the host of an `https` setting
 - [ ] Admin M3U, PLS and XSPF playlists as the first real source. Before it: treat a password inside a `url` setting as
       a secret
+- [ ] Before audio is served to several people: read and write the databases outside the event loop, so that a slow disk
+      or a lock doesn't stall the sound
+- [ ] Request limits for each client, with artwork and searches at once (an image request holds up to 10 MB, and 32 slow
+      searches fill a connector), and a limit on the register's size
+- [ ] An instance id that is used again for another connector must not make old item ids point to that one
 - [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media
       player; a failing source falls back to the next
 

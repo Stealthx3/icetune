@@ -74,7 +74,7 @@ address.
   fit.
 - **Busy connectors slow the others.** With one that used all the CPU it could get, another took up to 10 seconds to
   give its first answer, and up to 25 with three of them (measured with one CPU for the runner). With six it took 21 to
-  50 seconds, and IceTune gives up after 30. CPU shares are to settle this before custom connectors.
+  50 seconds (only four starts were measured), and IceTune gives up after 30. CPU shares are to settle this before custom connectors.
 - **Connectors can see that others exist**, and the command lines that name their code. Those never hold secrets.
 - **Two connectors that work together can pass each other data.** Any process may read another's name and command
   line, which a connector can change, and `/proc/net/tcp`. Locks on shared read-only files, the load and how full the

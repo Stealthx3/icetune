@@ -51,12 +51,14 @@ class Instance:
 
     def __init__(self, supervisor, name: str, manifest: Manifest, values: dict, package: str | None):
         self.supervisor, self.name, self.manifest, self.package = supervisor, name, manifest, package
+        self.connector = manifest.id
         self.settings = settings.resolve(manifest, values)
         self.secrets = settings.secrets(manifest, self.settings)
         self.folder = Folder(supervisor.extensions / manifest.id)
         self.redact = urls.Redactor(self.secrets)
         self.checker = results.Checker(manifest, self.settings, self.secrets, self.log)
         self.channel = None
+        self.title = manifest.name  # what people see; the administrator may give it another one
         self.status, self.problem, self.starts = "starting", None, 0
         self.lines = line_limit()
         self.task = None
@@ -149,12 +151,12 @@ class Instance:
 
     # Calls
 
-    async def _call(self, capability, op, **args):
+    async def _call(self, capability, op, timeout=None, **args):
         if capability and capability not in self.manifest.capabilities:
             raise CallError("failed", f"{self.manifest.id} can't {capability}")
         if not self.channel:
             raise CallError("unavailable", NOT_RUNNING)
-        return await self.channel.call(op, CALL_TIMEOUT, **args)
+        return await self.channel.call(op, timeout or CALL_TIMEOUT, **args)
 
     def _checked(self, check, *args):
         try:
@@ -164,12 +166,12 @@ class Instance:
             logger.warning("%s: refused an answer: %s", self.name, problem)
             raise CallError("failed", f"the connector's answer was refused: {problem}") from None
 
-    async def search(self, query: str, kinds: list[str], limit: int, cursor: str | None = None):
-        answer = await self._call("search", "search", query=query, kinds=kinds, limit=limit, cursor=cursor)
+    async def search(self, query: str, kinds: list[str], limit: int, cursor: str | None = None, timeout=None):
+        answer = await self._call("search", "search", timeout, query=query, kinds=kinds, limit=limit, cursor=cursor)
         return self._checked(self.checker.page, answer, limit)
 
-    async def browse(self, parent: str | None, limit: int, cursor: str | None = None):
-        answer = await self._call("browse", "browse", parent=parent, limit=limit, cursor=cursor)
+    async def browse(self, parent: str | None, limit: int, cursor: str | None = None, timeout=None):
+        answer = await self._call("browse", "browse", timeout, parent=parent, limit=limit, cursor=cursor)
         return self._checked(self.checker.page, answer, limit)
 
     async def item(self, key: str):
@@ -188,6 +190,26 @@ class Instance:
         if not self.channel:
             raise CallError("unavailable", NOT_RUNNING)
         return self.channel.listen(key, AUDIO_TIMEOUT)
+
+
+class Unable:
+    """An instance that can't be started: this IceTune doesn't have its connector, or its settings no longer fit. It
+    stands in for the Instance, so that what it had counts as out of reach, not as removed."""
+
+    status, channel, starts = "failed", None, 0
+
+    def __init__(self, supervisor, name: str, connector: str, manifest: Manifest | None, title: str, problem: str):
+        """`manifest` is None when the connector is missing."""
+        self.name, self.connector, self.manifest, self.title, self.problem = name, connector, manifest, title, problem
+        self.folder = Folder(supervisor.extensions / connector)
+
+    async def _fail(self, *_args, **_kwargs):
+        raise CallError("unavailable", NOT_RUNNING)
+
+    search = browse = item = metadata = resolve = _fail
+
+    async def stop(self):
+        pass
 
 
 def line_limit():
@@ -271,6 +293,10 @@ class Supervisor:
         self.instances[name] = instance
         instance.task = asyncio.create_task(instance.run())
         return instance
+
+    def add_unable(self, name: str, connector: str, manifest: Manifest | None, title: str, problem: str):
+        """Keep an instance in the list that can't be started until IceTune starts again."""
+        self.instances[name] = Unable(self, name, connector, manifest, title, problem)
 
     async def remove(self, name: str):
         await self.instances.pop(name).stop()
