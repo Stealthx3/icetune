@@ -496,6 +496,8 @@ def test_secrets_are_asked_for_again_when_an_address_changes(panel):
 
 
 def test_an_address_with_a_password_is_a_secret(panel, caplog):
+    caplog.set_level("INFO")
+
     async def test(it):
         shelf = SHELVES["one"] = OnShelf("a")
         await it.sign_in()
