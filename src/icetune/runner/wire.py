@@ -2,7 +2,8 @@
 """Frames on the private channel between IceTune and one connector.
 
 A frame is a 1-byte kind, a 4-byte big-endian length and the payload. The other side is untrusted: the length is
-checked before anything is read or allocated, so a frame can never cost more memory than its kind allows.
+checked before anything is read or allocated, so a frame can't be larger than its kind allows. Parsed
+JSON takes more memory than its text, up to some tens of times, so the limit on messages stays small.
 """
 import json
 import struct

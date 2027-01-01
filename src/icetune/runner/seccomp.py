@@ -2,10 +2,14 @@
 """The system-call filter every connector process runs under (seccomp BPF, no library needed).
 
 It comes on top of Docker's own filter and closes what user ids and file rights don't:
+- no second process, only threads. A connector is one process, so the launcher can stop it for certain and limit it
+  as a whole;
 - no listening and no other sockets than IPv4 TCP, so a connector has no port another one could reach, no DNS over
-  UDP and no Unix sockets to the launcher;
-- no memory outside the process's own account (shared mappings, memfd, System V and POSIX IPC), because the launcher
-  limits what it can count;
+  UDP and no Unix sockets to the launcher. Of socket pairs only streams, because a datagram pair receives from
+  strangers;
+- no shared memory (shared mappings, memfd, System V and POSIX IPC), which would outlive the process or escape the
+  launcher's count. What sockets, pipes and scratch files hold isn't counted per connector: the limit on open files
+  keeps the first two small, and the container's total holds the rest;
 - no tracing, namespaces, mounts, keyrings or io_uring (which would go round the filter).
 Refused calls fail with EPERM. A process of another architecture's calling convention is killed.
 """
@@ -19,11 +23,11 @@ SECCOMP_MODE_FILTER = 2
 LD, JEQ, JGE, JSET, AND, RET = 0x20, 0x15, 0x35, 0x45, 0x54, 0x06
 ALLOW, KILL, ERRNO = 0x7FFF0000, 0x80000000, 0x00050000
 EPERM, ENOSYS = 1, 38
-NR, ARCH, ARG0, ARG1, ARG3 = 0, 4, 16, 24, 40  # offsets in struct seccomp_data; little-endian low halves
+NR, ARCH, ARG0, ARG1, ARG2, ARG3 = 0, 4, 16, 24, 32, 40  # offsets in struct seccomp_data; little-endian low halves
 
-AF_INET, SOCK_STREAM, SOCK_TYPE_MASK = 2, 1, 0xF
+AF_UNIX, AF_INET, SOCK_STREAM, SOCK_TYPE_MASK, IPPROTO_TCP = 1, 2, 1, 0xF, 6
 MAP_SHARED = 0x01  # also set in MAP_SHARED_VALIDATE
-CLONE_NEW_ANY = 0x7E020000
+CLONE_THREAD, CLONE_NEW_ANY = 0x00010000, 0x7E020000
 
 COMMON = {
     "io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427, "open_tree": 428, "move_mount": 429,
@@ -32,8 +36,9 @@ COMMON = {
 ARCHES = {
     "x86_64": {
         "audit": 0xC000003E,
-        "calls": {"socket": 41, "clone": 56, "clone3": 435, "mmap": 9},
+        "calls": {"socket": 41, "socketpair": 53, "clone": 56, "clone3": 435, "mmap": 9},
         "denied": {
+            "fork": 57, "vfork": 58,
             "bind": 49, "listen": 50, "accept": 43, "accept4": 288, "ptrace": 101, "process_vm_readv": 310,
             "process_vm_writev": 311, "kcmp": 312, "memfd_create": 319, "shmget": 29, "shmat": 30, "msgget": 68,
             "semget": 64, "mq_open": 240, "add_key": 248, "request_key": 249, "keyctl": 250, "bpf": 321,
@@ -42,7 +47,7 @@ ARCHES = {
     },
     "aarch64": {
         "audit": 0xC00000B7,
-        "calls": {"socket": 198, "clone": 220, "clone3": 435, "mmap": 222},
+        "calls": {"socket": 198, "socketpair": 199, "clone": 220, "clone3": 435, "mmap": 222},
         "denied": {
             "bind": 200, "listen": 201, "accept": 202, "accept4": 242, "ptrace": 117, "process_vm_readv": 270,
             "process_vm_writev": 271, "kcmp": 272, "memfd_create": 279, "shmget": 194, "shmat": 196, "msgget": 186,
@@ -78,11 +83,24 @@ def build(machine: str) -> list[tuple[int, int, int, int]]:
     # The C library falls back to clone, whose flags the filter can read.
     out += [(JEQ, 0, 1, calls["clone3"]), no_such_call]
     # Each block below runs only for its own call (jf skips it) and always returns.
-    out += [(JEQ, 0, 4, calls["clone"]), (LD, 0, 0, ARG0), (JSET, 0, 1, CLONE_NEW_ANY), deny, (RET, 0, 0, ALLOW)]
+    out += [
+        (JEQ, 0, 5, calls["clone"]),
+        (LD, 0, 0, ARG0), (JSET, 1, 0, CLONE_NEW_ANY), (JSET, 1, 0, CLONE_THREAD),
+        deny,
+        (RET, 0, 0, ALLOW),
+    ]
     out += [(JEQ, 0, 4, calls["mmap"]), (LD, 0, 0, ARG3), (JSET, 0, 1, MAP_SHARED), deny, (RET, 0, 0, ALLOW)]
     out += [
-        (JEQ, 0, 7, calls["socket"]),
-        (LD, 0, 0, ARG0), (JEQ, 0, 3, AF_INET),
+        (JEQ, 0, 10, calls["socket"]),
+        (LD, 0, 0, ARG0), (JEQ, 0, 6, AF_INET),
+        (LD, 0, 0, ARG1), (AND, 0, 0, SOCK_TYPE_MASK), (JEQ, 0, 3, SOCK_STREAM),
+        (LD, 0, 0, ARG2), (JEQ, 2, 0, 0), (JEQ, 1, 0, IPPROTO_TCP),
+        deny,
+        (RET, 0, 0, ALLOW),
+    ]
+    out += [
+        (JEQ, 0, 7, calls["socketpair"]),
+        (LD, 0, 0, ARG0), (JEQ, 0, 3, AF_UNIX),
         (LD, 0, 0, ARG1), (AND, 0, 0, SOCK_TYPE_MASK), (JEQ, 1, 0, SOCK_STREAM),
         deny,
         (RET, 0, 0, ALLOW),

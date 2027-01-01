@@ -22,12 +22,11 @@ services:
     environment:
       <<: *env
       ICETUNE_USER: "10001:10001"
-      ICETUNE_CONNECTOR_PATHS: /work/src:/work/tests/isolation/hostile_package:/work/tests/isolation/connectors
-    tmpfs: ["/scratch:size=64m,nosuid,nodev,noexec"]
+    tmpfs: ["/scratch:size=64m,nr_inodes=4096,nosuid,nodev,noexec"]
     volumes: ["../..:/work:ro", "control:/run/icetune"]
-    mem_limit: 512m
+    mem_limit: 512m  # room for four connectors at the default 128 MB
     memswap_limit: 512m
-    pids_limit: 1100
+    pids_limit: 1100  # 32 slots of 32 threads each
     cpus: 1.0
 
   icetune:

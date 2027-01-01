@@ -43,8 +43,17 @@ def test_sockets(machine):
     nr = call(machine, "socket")
     cloexec_nonblock = 0o2004000
     assert run(machine, nr, (2, 1)) == s.ALLOW
-    assert run(machine, nr, (2, 1 | cloexec_nonblock)) == s.ALLOW
+    assert run(machine, nr, (2, 1 | cloexec_nonblock, 6)) == s.ALLOW
+    for protocol in (132, 262, 1, 255):  # SCTP, multipath TCP, ICMP, raw
+        assert run(machine, nr, (2, 1, protocol)) == REFUSED
     for family, kind in [(1, 1), (1, 5), (10, 1), (2, 2), (2, 3), (16, 3), (17, 3), (38, 5), (40, 1)]:
+        assert run(machine, nr, (family, kind)) == REFUSED
+
+
+def test_socket_pairs(machine):
+    nr = call(machine, "socketpair")
+    assert run(machine, nr, (1, 1)) == run(machine, nr, (1, 1 | 0o2004000)) == s.ALLOW
+    for family, kind in [(1, 2), (1, 5), (1, 3), (2, 1)]:
         assert run(machine, nr, (family, kind)) == REFUSED
 
 
@@ -55,11 +64,14 @@ def test_shared_memory(machine):
         assert run(machine, nr, (0, 4096, 3, flags)) == REFUSED
 
 
-def test_threads_but_no_namespaces(machine):
+def test_threads_but_no_processes_or_namespaces(machine):
     nr = call(machine, "clone")
     assert run(machine, nr, (0x3D0F00,)) == s.ALLOW  # what a thread uses
     for flag in (0x10000000, 0x20000000, 0x40000000, 0x00020000):
         assert run(machine, nr, (flag | 17,)) == REFUSED
+        assert run(machine, nr, (flag | 0x3D0F00,)) == REFUSED
+    for flags in (17, 0x4100 | 17, 0x01200011):  # fork, posix_spawn, the C library's fork
+        assert run(machine, nr, (flags,)) == REFUSED
     assert run(machine, call(machine, "clone3")) == MISSING
 
 
@@ -70,5 +82,5 @@ def test_other_calling_conventions(machine):
 
 
 def test_ordinary_calls_pass(machine):
-    for number in (0, 1, 3, 57 if machine == "x86_64" else 64):
+    for number in (0, 1, 3, 59 if machine == "x86_64" else 221):
         assert run(machine, number) == s.ALLOW

@@ -88,7 +88,7 @@ launch() { # launch NETWORK [docker run options]
   timeout 5 docker run --rm --read-only --cap-drop ALL --cap-add KILL --cap-add SETGID --cap-add SETUID \
     --security-opt no-new-privileges:true --network "$network" ${SCRATCH---tmpfs /scratch:size=64m,nr_inodes=4096} --tmpfs /run/icetune:mode=0755 \
     -e PYTHONPATH=/work/src -e PYTHONDONTWRITEBYTECODE=1 -e ICETUNE_USER=10001:10001 \
-    -e ICETUNE_CONNECTOR_PATHS=/work/src -v "$(cd ../.. && pwd):/work:ro" "$@" \
+    -v "$(cd ../.. && pwd):/work:ro" "$@" \
     python:3.13-slim python -m icetune.runner.launcher
 }
 expect "control: the right settings start" "ready" launch none

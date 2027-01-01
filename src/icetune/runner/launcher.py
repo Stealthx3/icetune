@@ -9,6 +9,8 @@ stop processes), reads no connector's data and holds no secrets:
   Settings, secrets and audio go through that pair, never through the launcher, and no connector can speak as another.
 - The new process changes to its slot's user id, which drops every right, then takes resource limits and a
   system-call filter that can't be removed, and only then runs connector code.
+- The filter allows threads but no second process, so a connector is exactly one process. The launcher is its parent:
+  it stops it by process id as root and waits until the kernel confirms the end, before anyone gets the slot again.
 
 The container has no network. The one address connectors can reach is the gateway's port on loopback; the launcher
 opens it and hands it to IceTune, which answers there.
@@ -24,6 +26,7 @@ import socket
 import struct
 import sys
 import time
+from dataclasses import dataclass
 
 from icetune.runner import seccomp
 
@@ -35,7 +38,10 @@ SCRATCH = "/scratch"
 FIRST_UID, SLOTS = 20000, 32
 RIGHTS = (1 << 5) | (1 << 6) | (1 << 7)  # CAP_KILL, CAP_SETGID, CAP_SETUID
 TICK = 0.25
-MAX_PROCESSES = 32  # threads included
+MAX_THREADS = 32
+MAX_FILES = 64  # also bounds what pipes and socket buffers hold, which no limit counts
+MAX_SCRATCH_FILES = 65536
+ADDRESS_ROOM = 256  # MiB of address space beyond the memory limit: code, and room the allocator only reserves
 MAX_REQUEST = 8192
 INSTANCE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 ENTRY = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*", re.ASCII)
@@ -55,7 +61,9 @@ def read(path):
 
 
 def status(pid="self"):
-    return dict(line.split(":\t", 1) for line in read(f"/proc/{pid}/status").splitlines() if ":\t" in line)
+    with open(f"/proc/{pid}/status", "rb") as f:  # a process may give itself a name that isn't text
+        lines = f.read().decode(errors="replace").split("\n")
+    return dict(line.split(":\t", 1) for line in lines if ":\t" in line)
 
 
 def check_setup():
@@ -67,6 +75,8 @@ def check_setup():
         raise SetupError("cap_drop/cap_add: drop ALL and add exactly KILL, SETGID and SETUID")
     if own["NoNewPrivs"].strip() != "1":
         raise SetupError("security_opt: add no-new-privileges:true")
+    if own["Seccomp"].strip() != "2":
+        raise SetupError("security_opt: leave Docker's own seccomp filter on; the connectors' filter builds on it")
     if not os.statvfs("/").f_flag & os.ST_RDONLY:
         raise SetupError("read_only: the runner's root filesystem must be read-only")
     routes = read("/proc/net/route").splitlines()[1:]
@@ -76,8 +86,10 @@ def check_setup():
         raise SetupError("network_mode: must be none; connectors reach the gateway over loopback only")
     if not seccomp.supported():
         raise SetupError(f"platform: no system-call filter for {os.uname().machine}; use x86_64 or aarch64")
-    if os.stat(SCRATCH).st_uid != 0 or not os.path.ismount(SCRATCH):
-        raise SetupError(f"tmpfs: mount one at {SCRATCH}")
+    if not os.path.ismount(SCRATCH) or os.stat(SCRATCH).st_uid != 0:
+        raise SetupError(f"tmpfs: mount one at {SCRATCH}, owned by root")
+    if not 0 < os.statvfs(SCRATCH).f_files <= MAX_SCRATCH_FILES:
+        raise SetupError(f"tmpfs: limit the number of files in {SCRATCH} with nr_inodes, such as nr_inodes=4096")
 
 
 def become(uid):
@@ -88,7 +100,8 @@ def become(uid):
 
 
 def as_user(uid, action, timeout=2.0):
-    """Run action in a short-lived process of that user; True when it succeeded in time."""
+    """Run action in a short-lived process of that user; True when it succeeded in time. Only for a user id that has
+    no connector running, which could otherwise signal it."""
     pid = os.fork()
     if pid == 0:
         code = 1
@@ -104,38 +117,54 @@ def as_user(uid, action, timeout=2.0):
         if done:
             return result == 0
         time.sleep(0.002)
-    os.kill(pid, signal.SIGKILL)  # the user's own processes may have stopped it
+    os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     return False
 
 
-def usage():
-    """Resident memory (KiB, code not counted) of each connector user id with live processes."""
-    totals = collections.Counter()
-    for pid in filter(str.isdigit, os.listdir("/proc")):
-        try:
-            s = status(pid)
-        except (OSError, ValueError):
-            continue
-        uid = int(s["Uid"].split()[0])
-        if FIRST_UID <= uid < FIRST_UID + SLOTS and not s["State"].startswith(("Z", "X")):
-            totals[uid] += sum(int(s.get(k, "0 kB").split()[0]) for k in ("RssAnon", "RssShmem")) or 1
-    return totals
+def usage(pid):
+    """Resident memory of a connector in KiB, code not counted; None once its main thread has ended."""
+    s = status(pid)
+    if s["State"].startswith(("Z", "X")):
+        return None
+    return sum(int(s.get(k, "0 kB").split()[0]) for k in ("RssAnon", "RssShmem"))
 
 
 def empty(path):
-    """Delete everything in a directory this user owns, whatever modes were set inside it."""
+    """Delete everything in a directory this user owns, whatever modes, names or depth it finds.
+
+    No recursion and no long paths: what lies inside a folder moves up to the top before the folder goes, so at most
+    two directories are open at a time, however deep the nesting is."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     os.chmod(path, 0o700)
-    with os.scandir(path) as entries:
-        for entry in list(entries):
-            if entry.is_dir(follow_symlinks=False):
-                empty(entry.path)
-                os.rmdir(entry.path)
-            else:
-                os.unlink(entry.path)
+    top = os.open(path, flags)
+    prefix, moved = os.urandom(16).hex(), 0  # a name nobody could have put there
+    while True:
+        with os.scandir(top) as entries:
+            found = [(e.name, e.is_dir(follow_symlinks=False)) for e in entries]
+        if not found:
+            break
+        for name, is_dir in found:
+            if not is_dir:
+                os.unlink(name, dir_fd=top)
+                continue
+            os.chmod(name, 0o700, dir_fd=top)
+            inner = os.open(name, flags, dir_fd=top)
+            with os.scandir(inner) as entries:
+                inside = [(e.name, e.is_dir(follow_symlinks=False)) for e in entries]
+            for child, child_is_dir in inside:
+                if child_is_dir:
+                    os.chmod(child, 0o700, dir_fd=inner)  # moving a folder changes its "..", which needs write access
+                    os.rename(child, f"{prefix}-{moved}", src_dir_fd=inner, dst_dir_fd=top)
+                    moved += 1
+                else:
+                    os.unlink(child, dir_fd=inner)
+            os.close(inner)
+            os.rmdir(name, dir_fd=top)
+    os.close(top)
 
 
-def run_connector(uid, channel, memory_mb, paths, entry):
+def run_connector(uid, channel, memory_mb, path, entry):
     """In the new process: give up everything, then become the connector. Never returns normally."""
     scratch = f"{SCRATCH}/{uid}"
     keep = os.dup(channel.fileno()) if channel.fileno() <= 3 else channel.fileno()
@@ -153,10 +182,13 @@ def run_connector(uid, channel, memory_mb, paths, entry):
         (resource.RLIMIT_CORE, 0),
         (resource.RLIMIT_MSGQUEUE, 0),
         (resource.RLIMIT_MEMLOCK, 0),
-        (resource.RLIMIT_NOFILE, 256),
-        (resource.RLIMIT_NPROC, MAX_PROCESSES),
+        (resource.RLIMIT_NOFILE, MAX_FILES),
+        (resource.RLIMIT_NPROC, MAX_THREADS),
         (resource.RLIMIT_STACK, 2 * 1024 * 1024),
+        # Data is what an honest connector meets. Pages made read-only after writing escape it, so the address space
+        # is limited too, and the launcher watches resident memory.
         (resource.RLIMIT_DATA, memory),
+        (resource.RLIMIT_AS, memory + ADDRESS_ROOM * 1024 * 1024),
     ):
         resource.setrlimit(what, (limit, limit))
     become(uid)
@@ -168,18 +200,22 @@ def run_connector(uid, channel, memory_mb, paths, entry):
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": scratch, "TMPDIR": scratch, "LANG": "C.UTF-8",
            "PYTHONDONTWRITEBYTECODE": "1", "MALLOC_ARENA_MAX": "2"}
     bootstrap = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bootstrap.py")
-    os.execve(sys.executable, [sys.executable, "-I", bootstrap, ":".join(paths), entry], env)
+    os.execve(sys.executable, [sys.executable, "-I", bootstrap, path or "", entry], env)
 
 
-Connector = collections.namedtuple("Connector", "uid pid memory_mb")
+@dataclass
+class Connector:
+    uid: int
+    pid: int
+    memory_mb: int
+    ended: bool = False  # the kernel confirmed it; until then the process id can't belong to anyone else
 
 
 class Launcher:
-    def __init__(self, icetune_uid, icetune_gid, paths):
-        self.icetune_uid, self.icetune_gid, self.paths = icetune_uid, icetune_gid, paths
+    def __init__(self, icetune_uid, icetune_gid):
+        self.icetune_uid, self.icetune_gid = icetune_uid, icetune_gid
         self.free = collections.deque()
         self.running = {}
-        self.ended = []  # instances whose main process ended, for the next tick
         self.client = None
         self.selector = selectors.DefaultSelector()
         self.stopping = False
@@ -264,7 +300,7 @@ class Launcher:
                 answer = {"protocol": PROTOCOL, "slots": len(self.free)}
                 fds = [self.gateway.fileno()]
             elif op == "start":
-                uid, close = self.start(msg.get("instance"), msg.get("entry"), msg.get("memory_mb"))
+                uid, close = self.start(msg.get("instance"), msg.get("path"), msg.get("entry"), msg.get("memory_mb"))
                 answer, fds = {"uid": uid}, [close.fileno()]
             elif op == "stop":
                 if msg.get("instance") not in self.running:
@@ -284,9 +320,13 @@ class Launcher:
 
     # Connectors
 
-    def start(self, instance, entry, memory_mb):
+    def start(self, instance, path, entry, memory_mb):
         if not isinstance(instance, str) or not INSTANCE.fullmatch(instance):
             raise RequestError("instance: not a valid id")
+        if path is not None and not (
+            isinstance(path, str) and path.startswith("/") and os.path.normpath(path) == path and os.path.isdir(path)
+        ):
+            raise RequestError("path: must be the absolute path of the connector's own directory")
         if not isinstance(entry, str) or not ENTRY.fullmatch(entry):
             raise RequestError("entry: must be module:attribute")
         if type(memory_mb) is not int or not 16 <= memory_mb <= 1024:
@@ -301,7 +341,7 @@ class Launcher:
         pid = os.fork()
         if pid == 0:
             try:
-                run_connector(uid, theirs, memory_mb, self.paths, entry)
+                run_connector(uid, theirs, memory_mb, path, entry)
             except BaseException as err:
                 os.write(failed_w, f"{type(err).__name__}: {err}".encode()[:500])
             finally:
@@ -319,24 +359,30 @@ class Launcher:
         return uid, ours
 
     def finish(self, instance, reason):
-        """Stop every process of the instance, clean its slot and tell IceTune."""
-        uid = self.running.pop(instance).uid
-        for _ in range(50):
-            as_user(uid, lambda: os.kill(-1, signal.SIGKILL))  # all of the user's processes at once
-            self.reap()
-            if uid not in usage():
-                break
-            time.sleep(0.02)
-        clean = uid not in usage() and as_user(uid, lambda: empty(f"{SCRATCH}/{uid}"), timeout=10)
-        if clean:
+        """Stop the instance, clean its slot and tell IceTune."""
+        connector = self.running.pop(instance)
+        uid = connector.uid
+        if self.kill(connector) and as_user(uid, lambda: empty(f"{SCRATCH}/{uid}"), timeout=10):
             self.free.append(uid)
         else:
             self.log(f"user {uid} could not be cleaned; its slot stays closed")
         self.log(f"ended {instance}: {reason}")
         self.send({"event": "ended", "instance": instance, "reason": reason})
 
+    def kill(self, connector):
+        """End a connector with all its threads; True once the kernel confirms it. Nothing a connector does can
+        prevent or outlive this: it is one process, and root's signal needs no help from its user id."""
+        if not connector.ended:
+            os.kill(connector.pid, signal.SIGKILL)
+        end = time.monotonic() + 5
+        while not connector.ended and time.monotonic() < end:
+            connector.ended = os.waitpid(connector.pid, os.WNOHANG)[0] != 0
+            if not connector.ended:
+                time.sleep(0.002)
+        return connector.ended
+
     def reap(self):
-        """Collect finished processes (this is process 1) and note the instances whose main process ended."""
+        """Collect finished processes (this is process 1) and mark the connectors among them."""
         while True:
             try:
                 pid, _ = os.waitpid(-1, os.WNOHANG)
@@ -344,17 +390,19 @@ class Launcher:
                 return
             if not pid:
                 return
-            self.ended += [name for name, c in self.running.items() if c.pid == pid]
+            for connector in self.running.values():
+                if connector.pid == pid:
+                    connector.ended = True
 
     def tick(self):
         self.reap()
-        ended, self.ended = self.ended, []
-        for instance in ended:
-            if instance in self.running:
+        for instance, connector in list(self.running.items()):
+            if instance not in self.running:
+                continue  # IceTune went away while an earlier one was being ended
+            used = None if connector.ended else usage(connector.pid)
+            if used is None:
                 self.finish(instance, "exited")
-        totals = usage()
-        for instance, c in list(self.running.items()):
-            if totals[c.uid] > c.memory_mb * 1024:
+            elif used > connector.memory_mb * 1024:
                 self.finish(instance, "memory")
 
     def log(self, text):
@@ -384,10 +432,7 @@ def main():
         user, _, group = os.environ.get("ICETUNE_USER", "").partition(":")
         if not (user.isdigit() and group.isdigit() and int(user) and int(group)):
             raise SetupError("ICETUNE_USER: must be IceTune's numeric user:group, not root")
-        paths = os.environ.get("ICETUNE_CONNECTOR_PATHS", "").split(":")
-        if not all(p.startswith("/") for p in paths):
-            raise SetupError("ICETUNE_CONNECTOR_PATHS: must be absolute paths separated by colons")
-        launcher = Launcher(int(user), int(group), paths)
+        launcher = Launcher(int(user), int(group))
         launcher.prepare()
         launcher.listen()
     except SetupError as err:
