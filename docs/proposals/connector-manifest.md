@@ -179,7 +179,7 @@ This is part of the contract, so connector authors and reviewers can rely on it:
 
 - `requests`: token buckets (`requests` per `per_seconds`, optional `burst`), for one declared host or for all of
   them.
-- `caps`: a list of `{what, amount, period}`:
+- `caps`: a list of `{what, amount, period}`, with an `amount` of at most 10^12:
   - `what` is `streams`, `downloads`, `requests` or `units`;
   - `period` is `hour`, `day`, `week` or `month`;
   - `rolling` is optional: a sliding window, rather than a reset at the start of each period in UTC;
@@ -192,6 +192,10 @@ This is part of the contract, so connector authors and reviewers can rely on it:
 
 The schema can't express everything. The loader also refuses:
 - duplicate keys, YAML aliases, anchors, merge keys and custom tags;
+- files over 64 KiB, nesting deeper than 16, and lists or mappings with more than 200 entries;
+- U+0085, U+2028, U+2029 and a carriage return without a line feed anywhere in the file: some YAML readers end a line
+  there and others don't, so a setting could hide behind a comment;
+- two settings with the same key, two choices with the same value, or a `minimum` above its `maximum`;
 - non-ASCII host names that aren't punycode;
 - wildcards on public suffixes;
 - rate limits that name a host the manifest doesn't declare;
@@ -201,9 +205,10 @@ The schema can't express everything. The loader also refuses:
 - reserved ids;
 - `auth` other than `none`, and the `lan` permission, until the version that enables them.
 
-Every pattern is matched against the whole value (full match), and values with control characters are refused. This
-needs its own loader test: Python's `jsonschema` accepts an id with a trailing newline (`id-newline.yaml`), which the
-checker in CI refuses.
+Every pattern is matched against the whole value (full match), and values with control characters are refused. So
+are the marks that reverse the direction of text, which could make the review screen show something else than the
+manifest says. This has its own loader test: Python's `jsonschema` accepts an id with a trailing newline
+(`id-newline.yaml`), which the checker in CI refuses.
 
 ## Choices made, with the alternatives
 
@@ -245,4 +250,5 @@ every file in `examples/connectors/invalid/` to be refused. Those include:
 - a host without a purpose, a `units` cap without costs or with an empty `cost`, `auth: api-key`, an unknown
   permission, and open hosts without a purpose.
 
-The loader's own checks (above) get unit tests when the loader is written in F1.
+The loader (`src/icetune/manifest.py`) runs on the same examples, and its own checks (above) have unit tests in
+`tests/test_manifest.py`.
