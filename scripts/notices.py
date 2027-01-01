@@ -59,7 +59,8 @@ class Notice:
         if self.missing:
             sys.exit("no licence text for:\n  " + "\n  ".join(self.missing))
         lines, group, out = [INTRO.format(version=version, commit=commit)], None, folder / "THIRD-PARTY-NOTICES.txt"
-        for of, label in self.parts:
+        order = list(dict.fromkeys(of for of, _ in self.parts))
+        for of, label in sorted(self.parts, key=lambda part: order.index(part[0])):
             if of != group:
                 lines += ["", of.upper(), ""]
                 group = of
