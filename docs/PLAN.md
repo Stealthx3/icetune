@@ -16,10 +16,6 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       a positive control for every refusal (`docs/RUNNER.md`, `tests/isolation`)
 - [ ] IceTune Docker image: Python, read-only root filesystem; a third-party notice, with the licence text of the
       Public Suffix List package (MPL-2.0) and where its source is. Each release raises that package
-=======
-- [ ] IceTune Docker image: Python, read-only root filesystem; a third-party notice, with the licence text of the
-      Public Suffix List package (MPL-2.0) and where its source is. Each release raises that package
->>>>>>> feature/manifest-loader
 - [ ] Client API, OpenAPI, versioned in the URL (`/api/v1`): search, resolve, import, metadata, segments, downloads and
       recordings; the source format on every stream
 - [ ] A token per client
