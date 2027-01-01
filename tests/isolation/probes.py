@@ -140,7 +140,6 @@ def peers(marker, directories):
 
 def system_calls():
     """Calls the runner's filter refuses, which an ordinary container allows."""
-    libc = ctypes.CDLL(None, use_errno=True)
 
     def listen():
         socket.create_server(("127.0.0.1", 0)).close()
