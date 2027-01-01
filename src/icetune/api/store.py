@@ -125,6 +125,9 @@ class Config:
         rows = self.db.execute("SELECT id, connector, name, settings FROM instances ORDER BY position")
         return [InstanceConfig(id, connector, name, json.loads(settings)) for id, connector, name, settings in rows]
 
+    def change_instance(self, id: str, name: str | None, settings: dict):
+        self.db.execute("UPDATE instances SET name = ?, settings = ? WHERE id = ?", (name, json.dumps(settings), id))
+
     def remove_instance(self, id: str) -> bool:
         return self.db.execute("DELETE FROM instances WHERE id = ?", (id,)).rowcount > 0
 

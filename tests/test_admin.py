@@ -1,0 +1,383 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The panel over HTTP: who gets in, and what each change does."""
+import asyncio
+import re
+
+import pytest
+from aiohttp.test_utils import TestClient
+from test_api import SHELF, SHELVES, Http, OnShelf, lab, until  # noqa: F401 - lab is a fixture
+
+from icetune import __main__ as command
+from icetune import manifest as manifests
+from icetune.admin import reach, server, store
+from icetune.admin.reach import Reach, ReachError
+from icetune.admin.store import TERMINAL, Admins
+from icetune.api.store import Config
+
+KEYED = manifests.check({**SHELF.data, "id": "keyed", "name": "Keyed", "instances": "multiple", "settings": [
+    {"key": "key", "type": "secret", "label": "Key", "required": True},
+    {"key": "size", "type": "integer", "label": "Size", "default": 5}]})
+OTHER = "http://evil.example"
+
+
+class Browser:
+    """One browser at the panel. `cookie` is what it holds."""
+
+    def __init__(self, it, panel, http):
+        self.it, self.panel, self.http, self.cookie, self.set = it, panel, http, None, ""
+        self.host = f"{http.host}:{http.port}"
+        self.scheme, self.more = "http", {}
+
+    async def ask(self, method, path, body=None, **headers):
+        headers = {"Host": self.host, "Origin": f"{self.scheme}://{self.host}", "User-Agent": "Test/1"} | self.more | {
+            k.replace("_", "-"): v for k, v in headers.items()}
+        headers = {k: v for k, v in headers.items() if v is not None}
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        async with self.http.request(method, path, json=body, headers=headers) as response:
+            assert response.headers["X-Content-Type-Options"] == "nosniff"
+            assert "default-src 'none'" in response.headers["Content-Security-Policy"]
+            assert "Access-Control-Allow-Origin" not in response.headers
+            self.set = response.headers.get("Set-Cookie", "")
+            is_json = response.content_type == "application/json"
+            return response.status, await (response.json() if is_json else response.text())
+
+    async def good(self, method, path, body=None, **headers):
+        status, answer = await self.ask(method, path, body, **headers)
+        assert status == 200, answer
+        return answer
+
+    async def sign_in(self, code=None):
+        status, answer = await self.ask("POST", "/api/sign-in", {"code": code or self.panel.admins.new_code(TERMINAL)})
+        if status == 200:
+            self.cookie = self.set.split(";")[0]
+        return status, answer
+
+    def other(self):
+        return Browser(self.it, self.panel, self.http)
+
+
+@pytest.fixture
+def panel(lab, monkeypatch):  # noqa: F811
+    """panel(test, **settings): calls test(browser), which isn't signed in yet."""
+    def runner(test, **env):
+        async def inner(it):
+            admin = server.Panel(it.config, it.sup, Reach.of(env))
+            admin.connectors |= {"shelf": SHELF, "keyed": KEYED}
+            async with TestClient(Http(admin.app())) as http:
+                await test(Browser(it, admin, http))
+
+        lab(inner)
+
+    return runner
+
+
+@pytest.fixture
+def moved(monkeypatch):
+    now, add = store.clock(), [0]
+    monkeypatch.setattr(store, "clock", lambda: now + add[0])
+    return add
+
+
+# Signing in
+
+
+def test_nothing_without_signing_in(panel):
+    async def test(it):
+        for path in ("/", "/panel.js", "/panel.css"):
+            assert (await it.ask("GET", path))[0] == 200
+        for route in it.http.server.app.router.routes():
+            path = route.resource.canonical.replace("{id}", "x")
+            if path.startswith("/api/") and path != "/api/sign-in" and route.method != "HEAD":
+                assert (await it.ask(route.method, path, {}))[0] == 401, path
+        it.cookie = f"icetune_admin={it.it.token}"  # an app's token isn't a session
+        assert (await it.ask("GET", "/api/state"))[0] == 401
+        assert (await it.ask("GET", "/api/state", Authorization=f"Bearer {it.it.token}"))[0] == 401
+        assert (await it.ask("GET", "/none"))[0] == 404 and (await it.ask("DELETE", "/"))[0] == 405
+        await it.sign_in()
+        session = it.cookie.split("=")[1]
+        assert (await it.it.ask("/api/v1/me", token=session))[0] == 401  # and the other way round
+
+    panel(test)
+
+
+def test_a_code_works_once(panel, moved):
+    async def test(it):
+        code = it.panel.admins.new_code(TERMINAL)
+        assert re.fullmatch(r"([0-9A-HJKMNP-TV-Z]{4}-){3}[0-9A-HJKMNP-TV-Z]{4}", code)
+        rows = str([list(it.it.config.db.execute(f"SELECT * FROM {t}")) for t in ("admin_code", "admin_log")])
+        assert code not in rows and code.replace("-", "") not in rows
+        two = it.other()
+        answers = await asyncio.gather(it.sign_in(code), two.sign_in(code))
+        assert sorted(status for status, _ in answers) == [200, 403]
+
+        first, second = it.panel.admins.new_code(TERMINAL), it.panel.admins.new_code(TERMINAL)
+        assert (await it.other().sign_in(first))[0] == 403  # replaced by the second
+        assert (await it.other().sign_in(f" {second.lower().replace('-', ' ').replace('0', 'o')} "))[0] == 200
+        late = it.panel.admins.new_code(TERMINAL)
+        moved[0] += store.CODE_LIFE + 1
+        assert (await it.other().sign_in(late))[0] == 403
+        for odd in (None, 5, "", "x" * 5000, ["a"]):
+            assert (await it.ask("POST", "/api/sign-in", {"code": odd}))[0] in (403, 429)
+
+    panel(test)
+
+
+def test_wrong_codes_are_limited_but_lock_nobody_out(panel, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(server, "clock", lambda: now[0])
+
+    async def test(it):
+        code = it.panel.admins.new_code(TERMINAL)
+        wrong = [(await it.ask("POST", "/api/sign-in", {"code": "WRONG"}))[0] for _ in range(server.WRONG_CODES + 2)]
+        assert wrong == [403] * server.WRONG_CODES + [429] * 2
+        assert (await it.sign_in(code))[0] == 200
+        now[0] += server.WINDOW
+        assert (await it.ask("POST", "/api/sign-in", {"code": "WRONG"}))[0] == 403
+        assert sum("wrong code" in line["what"] for line in it.panel.admins.log()) == 1
+
+    panel(test)
+
+
+def test_the_cookie(panel):
+    async def test(it):
+        await it.sign_in()
+        assert it.set.startswith("icetune_admin=") and "Secure" not in it.set
+        assert all(part in it.set for part in ("HttpOnly", "SameSite=Strict", "Path=/"))
+        secret = it.cookie.split("=")[1]
+        assert secret not in str(list(it.it.config.db.execute("SELECT * FROM admin_sessions")))
+        await it.good("DELETE", "/api/sessions/mine")
+        assert 'icetune_admin=""' in it.set and (await it.ask("GET", "/api/state"))[0] == 401
+
+        it.cookie, it.scheme, it.host, it.more = None, "https", "music.example.test", {"X-Forwarded-Proto": "https"}
+        await it.sign_in()
+        assert it.set.startswith("__Host-icetune_admin=") and "; Secure" in it.set
+        assert (await it.good("GET", "/api/state"))["warning"] is None
+
+    panel(test, ICETUNE_ADMIN_NAMES="music.example.test", ICETUNE_ADMIN_PROXY="127.0.0.1")
+
+
+def test_a_session_ends(panel, moved):
+    async def test(it):
+        await it.sign_in()
+        for _ in range(2):
+            moved[0] += store.IDLE - 10
+            await it.good("GET", "/api/state")  # used in time, twice
+        moved[0] += store.IDLE - 10
+        assert moved[0] < store.LIFE
+        await it.good("GET", "/api/state")
+        moved[0] = store.LIFE + 1
+        assert (await it.ask("GET", "/api/state"))[0] == 401  # however often it was used
+
+        await it.sign_in()
+        moved[0] += store.IDLE - 10
+        await it.good("GET", "/api/state?poll")  # an open page that nobody touches
+        moved[0] += 20
+        assert (await it.ask("GET", "/api/state"))[0] == 401
+
+    panel(test)
+
+
+def test_ending_sessions(panel):
+    async def test(it):
+        one, two, three = it, it.other(), it.other()
+        for browser in (one, two, three):
+            await browser.sign_in((await one.good("POST", "/api/codes", {}))["code"] if browser is not one else None)
+        sessions = (await one.good("GET", "/api/state"))["sessions"]
+        assert len(sessions) == 3 and sum(s["mine"] for s in sessions) == 1
+        mine = {s["id"] for s in (await two.good("GET", "/api/state"))["sessions"] if s["mine"]}.pop()
+        await one.good("DELETE", f"/api/sessions/{mine}")
+        assert (await two.ask("GET", "/api/state"))[0] == 401
+        assert (await one.ask("DELETE", f"/api/sessions/{mine}"))[0] == 404
+        code = it.panel.admins.new_code(TERMINAL)
+        assert (await one.good("DELETE", "/api/sessions"))["ended"] == 1
+        assert (await three.ask("GET", "/api/state"))[0] == 401
+        assert (await two.sign_in(code))[0] == 403
+        await one.good("GET", "/api/state")
+        it.panel.admins.end_all(TERMINAL)
+        assert (await one.ask("GET", "/api/state"))[0] == 401
+
+    panel(test)
+
+
+# From where
+
+
+def test_only_its_own_page_and_names_get_through(panel):
+    async def test(it):
+        await it.sign_in()
+        new = {"name": "App", "scopes": ["stream"]}
+        port = it.http.port
+        for origin in (OTHER, None, "null", f"https://{it.host}", f"http://127.0.0.1:{port + 1}", "http://127.0.0.1"):
+            assert (await it.ask("POST", "/api/clients", new, Origin=origin))[0] == 403, origin
+            assert (await it.ask("DELETE", "/api/sessions", Origin=origin))[0] == 403
+            assert (await it.ask("POST", "/api/sign-in", {"code": "X"}, Origin=origin))[0] == 403
+        for host in ("evil.example", "127.0.0.1.evil.example", "evil.example:80", "localhost" + "@evil.example", "",
+                     "0.0.0.0", "[::1", "music.example.test.evil.example"):
+            for path in ("/", "/api/state"):
+                assert (await it.ask("GET", path, Host=host, Origin=f"http://{host}"))[0] == 421, host
+        for host in (f"localhost:{port}", "[::1]:8741", "music.example.test", "MUSIC.example.test:81", "192.0.2.9"):
+            assert (await it.ask("GET", "/api/state", Host=host))[0] == 200, host
+        # Nobody named as the proxy, so nobody's word counts.
+        for name in ("X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded"):
+            value = {"X-Forwarded-Host": "localhost", "X-Forwarded-Proto": "https", "Forwarded": "host=localhost"}[name]
+            assert (await it.ask("GET", "/", Host="evil.example", **{name: value}))[0] == 421
+        await it.ask("POST", "/api/sign-in", {"code": "X"}, X_Forwarded_Proto="https")
+        async with it.http.post("/api/clients", data="{}", headers={
+                "Origin": f"http://{it.host}", "Cookie": it.cookie, "Content-Type": "text/plain"}) as response:
+            assert response.status == 415
+        assert len(it.it.config.clients()) == 1
+
+    panel(test, ICETUNE_ADMIN_NAMES="music.example.test", ICETUNE_ADMIN_ADDRESS="192.0.2.9")
+
+
+@pytest.mark.parametrize("name, value", [
+    ("ADDRESS", "1.1.1.1"),  # pii-scan: allow (a public resolver's address)
+    ("ADDRESS", "0.0.0.0"), ("ADDRESS", "::"), ("ADDRESS", "server"), ("PORT", "0"),
+    ("PORT", "x"), ("NAMES", "https://a.example"), ("NAMES", "a.example:80"), ("NAMES", "*.a.example"),
+    ("PROXY", "proxy"), ("PROXY", "0.0.0.0/0")])
+def test_wrong_settings_are_named(name, value):
+    with pytest.raises(ReachError, match=f"wrong setting: ICETUNE_ADMIN_{name}: "):
+        Reach.of({f"ICETUNE_ADMIN_{name}": value})
+
+
+def test_what_the_code_command_says(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ICETUNE_DATA", str(tmp_path))
+    monkeypatch.setattr(command, "PORT", 1)  # nothing listens there
+    command.main(["admin", "code"])
+    said = capsys.readouterr().out
+    assert re.search(r"\b(\w{4}-){3}\w{4}\b", said) and "http://127.0.0.1:8741" in said
+    assert "on the server itself only" in said and "ICETUNE_ADMIN_ADDRESS" in said and "isn't running" in said
+    monkeypatch.setenv("ICETUNE_ADMIN_ADDRESS", "192.0.2.9")
+    monkeypatch.setenv("ICETUNE_ADMIN_NAMES", "music.example.test")
+    command.main(["admin", "code"])
+    said = capsys.readouterr().out
+    assert "http://192.0.2.9:8741" in said and "music.example.test" in said and reach.PLAIN in said
+    assert "itself only" not in said
+    monkeypatch.setenv("ICETUNE_ADMIN_ADDRESS", "0.0.0.0")
+    with pytest.raises(SystemExit, match="ICETUNE_ADMIN_ADDRESS"):
+        command.main(["admin", "code"])
+
+
+# What it changes
+
+
+def test_apps(panel):
+    async def test(it):
+        await it.sign_in()
+        made = await it.good("POST", "/api/clients", {"name": " <b>Player</b>\n", "scopes": ["stream", "catalogue"]})
+        assert (await it.it.ask("/api/v1/me", token=made["token"]))[2]["scopes"] == ["catalogue", "stream"]
+        state = await it.good("GET", "/api/state")
+        assert {"id": made["id"], "name": "<b>Player</b>", "scopes": ["catalogue", "stream"]} in state["clients"]
+        assert made["token"] not in str(state)
+        for bad in ({"name": "", "scopes": ["stream"]}, {"name": "x" * 101, "scopes": ["stream"]}, {"name": "x"},
+                    {"name": "x", "scopes": []}, {"name": "x", "scopes": ["admin"]}, {"name": "x", "scopes": [["a"]]},
+                    {"name": 5, "scopes": ["stream"]}):
+            assert (await it.ask("POST", "/api/clients", bad))[0] == 400, bad
+        await it.good("DELETE", f"/api/clients/{made['id']}")
+        assert (await it.it.ask("/api/v1/me", token=made["token"]))[0] == 401
+        assert (await it.ask("DELETE", f"/api/clients/{made['id']}"))[0] == 404
+        log = (await it.good("GET", "/api/state"))["log"]
+        assert [line["what"] for line in log[:3]] == ["removed an app", "added an app", "signed in"]
+
+    panel(test)
+
+
+def test_connectors(panel):
+    async def test(it):
+        await it.sign_in()
+        for name in ("one", "two"):
+            SHELVES[name] = OnShelf(name)
+        sup, secret = it.it.sup, "s3cret-value"
+
+        async def shown(name):
+            state = await it.good("GET", "/api/state")
+            assert secret not in str(state)
+            return next(i for i in state["instances"] if i["id"] == name)
+
+        add = {"connector": "keyed", "id": "one", "name": "First", "settings": {"key": secret, "size": None}}
+        await it.good("POST", "/api/instances", add)
+        await it.good("POST", "/api/instances", {**add, "id": "two", "name": ""})
+        await until(lambda: all(sup.instances[n].status == "ok" for n in ("one", "two")))
+        one = await shown("one")
+        assert one["status"] == "ok" and one["secrets"] == ["key"] and one["settings"] == {} and one["name"] == "First"
+        assert sup.instances["one"].settings == {"key": secret, "size": 5}
+        assert (await shown("two"))["name"] == "Keyed"
+        assert (await it.it.good("/api/v1/search?q=x"))["items"][0]["title"] == "one"
+
+        await it.good("PUT", "/api/instances/one", {"name": "Other", "settings": {"size": 7}})  # the secret stays
+        assert list(sup.instances) == ["one", "two"]  # and so does its place
+        await until(lambda: sup.instances["one"].status == "ok")
+        assert sup.instances["one"].settings == {"key": secret, "size": 7}
+        assert [(i.id, i.name, i.settings) for i in it.it.config.instances()][0] == (
+            "one", "Other", {"size": 7, "key": secret})
+        status, said = await it.ask("PUT", "/api/instances/one", {"settings": {"size": "big", "key": "new-" + secret}})
+        assert status == 400 and "size" in said["error"] and secret not in said["error"]
+        assert sup.instances["one"].settings["size"] == 7
+
+        for bad, wanted in ((add, 409), ({**add, "id": "A b"}, 400), ({**add, "connector": "none", "id": "x"}, 400),
+                            ({**add, "id": "x", "settings": {}}, 400), ({**add, "id": "x", "settings": []}, 400)):
+            assert (await it.ask("POST", "/api/instances", bad))[0] == wanted, bad
+        await it.good("POST", "/api/instances", {"connector": "fixture", "id": "files", "settings": {}})
+        again = {"connector": "fixture", "id": "more", "settings": {}}
+        assert (await it.ask("POST", "/api/instances", again))[0] == 409  # its manifest says once
+
+        await it.good("DELETE", "/api/instances/one")
+        assert "one" not in sup.instances and (await it.ask("DELETE", "/api/instances/one"))[0] == 404
+        assert (await it.ask("PUT", "/api/instances/one", {"settings": {}}))[0] == 404
+        log = str((await it.good("GET", "/api/state"))["log"])
+        assert "changed a connector" in log and "removed a connector" in log and secret not in log
+
+    panel(test)
+
+
+def test_changes_from_the_terminal_wait_for_a_restart(panel):
+    async def test(it):
+        await it.sign_in()
+        SHELVES["later"] = OnShelf("a")
+        it.it.config.add_instance("later", "shelf", None, {})
+        instance, = (await it.good("GET", "/api/state"))["instances"]
+        assert instance["status"] == "disabled" and "starts again" in instance["problem"]
+        await it.good("PUT", "/api/instances/later", {"settings": {}})  # or is saved here
+        await until(lambda: it.it.sup.instances["later"].status == "ok")
+        it.it.config.remove_instance("later")
+        instance, = (await it.good("GET", "/api/state"))["instances"]
+        assert instance["status"] == "ok" and "removed" in instance["problem"]
+        await it.good("DELETE", "/api/instances/later")
+        assert not it.it.sup.instances
+
+    panel(test)
+
+
+def test_an_instance_is_never_missing_while_it_changes(panel, monkeypatch):
+    async def test(it):
+        await it.sign_in()
+        SHELVES["one"] = OnShelf("a")
+        await it.good("POST", "/api/instances", {"connector": "keyed", "id": "one", "settings": {"key": "abcdefg"}})
+        await until(lambda: it.it.sup.instances["one"].status == "ok")
+        item = await it.it.first()
+        change = asyncio.create_task(it.good("PUT", "/api/instances/one", {"settings": {"size": 6}}))
+        seen = set()
+        while not change.done():
+            status, _, body = await it.it.ask(f"/api/v1/items/{item}/metadata")
+            seen.add((status, body.get("type")))
+        assert seen <= {(200, None), (502, "urn:icetune:problem:source-failed")}, seen
+
+    panel(test)
+
+
+def test_the_log_stays_small(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "LOG_LINES", 5)
+    config = Config(tmp_path)
+    admins = Admins(config)
+    for n in range(9):
+        admins.note(TERMINAL, f"n{n}", "x" * 500)
+    log = admins.log()
+    assert [line["what"] for line in log] == ["n8", "n7", "n6", "n5", "n4"] and len(log[0]["about"]) == 200
+    config.close()
+
+
+def test_the_page_loads_nothing_from_elsewhere():
+    for file, _ in server.PAGE.values():
+        text = (server.WEB / file).read_text()
+        assert not re.search(r"https?://|//[a-z]+\.|@import|innerHTML|insertAdjacentHTML|eval\(", text), file

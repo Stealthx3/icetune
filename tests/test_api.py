@@ -995,7 +995,8 @@ def test_the_command_line(tmp_path, monkeypatch, capsys):
         config.clients()
 
 
-def test_serving_from_start_to_stop(tmp_path):
+@pytest.mark.parametrize("env", [{}, {"ICETUNE_ADMIN_ADDRESS": "0.0.0.0"}])
+def test_serving_from_start_to_stop(tmp_path, env):
     control = str(tmp_path / "control.sock")
     launcher = Launcher(control)
     library.write(tmp_path / "extensions/fixture/fixtures")
@@ -1007,15 +1008,21 @@ def test_serving_from_start_to_stop(tmp_path):
 
     async def main():
         ready = asyncio.get_running_loop().create_future()
-        serving = asyncio.create_task(command.serve(tmp_path, tmp_path / "extensions", "127.0.0.1", 0, control, ready))
+        serving = asyncio.create_task(command.serve(
+            tmp_path, tmp_path / "extensions", "127.0.0.1", 0, control, ready, admin_port=0, env=env))
         headers = {"Authorization": f"Bearer {token}"}
-        async with asyncio.timeout(20), ClientSession(f"http://127.0.0.1:{await ready}", headers=headers) as http:
+        async with asyncio.timeout(20), ClientSession(f"http://127.0.0.1:{(await ready)[0]}", headers=headers) as http:
             while (health := await (await http.get("/health")).json())["checks"]["instance:fixture"] != "ok":
                 await asyncio.sleep(0.05)
             assert health["status"] == "degraded" and health["checks"]["instance:lost"] == "failed"
             page = await (await http.get("/api/v1/browse")).json()
             assert [i["title"] for i in page["items"]] == ["Albums", "Artists", "Stations"]
             assert page["partial"] and [e["instance"] for e in page["errors"]] == ["lost"]
+            if env:
+                assert ready.result()[1] == 0  # no panel with a wrong setting, but the rest works
+            else:
+                async with http.get(f"http://127.0.0.1:{ready.result()[1]}/") as panel:
+                    assert panel.status == 200 and "<title>IceTune" in await panel.text()
             os.kill(os.getpid(), signal.SIGTERM)
             await serving
 

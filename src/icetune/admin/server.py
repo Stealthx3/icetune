@@ -1,0 +1,304 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The panel's addresses. Only its own page uses them; they aren't part of the client API and can change at any time."""
+import asyncio
+import json
+import logging
+import sqlite3
+import time
+from pathlib import Path
+
+from aiohttp import web
+
+import icetune
+from icetune.admin.reach import PLAIN, Reach
+from icetune.admin.store import LIFE, Admins
+from icetune.api.server import MAX_BODY, add_headers, shown_status
+from icetune.api.store import SCOPES, Config
+from icetune.runner.launcher import INSTANCE
+from icetune.runtime import settings
+from icetune.runtime.results import clean
+from icetune.runtime.supervisor import Supervisor, built_in
+
+logger = logging.getLogger("icetune.admin")
+
+WEB = Path(__file__).parent / "web"
+PAGE = {"/": ("index.html", "text/html"), "/panel.js": ("panel.js", "text/javascript"),
+        "/panel.css": ("panel.css", "text/css")}
+WRONG_CODES, WINDOW = 10, 60  # wrong codes in so many seconds, from everybody together
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                               "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer", "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+clock = time.monotonic
+
+
+class Refused(Exception):
+    def __init__(self, status: int, text: str):
+        super().__init__(text)
+        self.status, self.text = status, text
+
+
+def text(data: dict, name: str, most: int = 100) -> str:
+    value = data.get(name)
+    if not isinstance(value, str) or not (value := clean(value)) or len(value) > most:
+        raise Refused(400, f"{name}: must be 1 to {most} characters")
+    return value
+
+
+class Panel:
+    def __init__(self, config: Config, supervisor: Supervisor, reach: Reach):
+        self.config, self.supervisor, self.reach = config, supervisor, reach
+        self.admins = Admins(config)
+        self.connectors = built_in()
+        self.changing = asyncio.Lock()  # one change to the instances at a time
+        self.wrong = []  # when wrong codes were entered
+
+    def app(self) -> web.Application:
+        app = web.Application(middlewares=[self.guard], client_max_size=MAX_BODY)
+        for path, (file, kind) in PAGE.items():
+            app.router.add_get(path, self.page((WEB / file).read_text(encoding="utf-8"), kind))
+        add = app.router.add_route
+        add("POST", "/api/sign-in", self.sign_in)
+        for method, path, handler in (
+            ("GET", "/api/state", self.state),
+            ("POST", "/api/codes", self.new_code),
+            ("DELETE", "/api/sessions", self.end_others),
+            ("DELETE", "/api/sessions/{id}", self.end_session),
+            ("POST", "/api/clients", self.add_client),
+            ("DELETE", "/api/clients/{id}", self.remove_client),
+            ("POST", "/api/instances", self.add_instance),
+            ("PUT", "/api/instances/{id}", self.change_instance),
+            ("DELETE", "/api/instances/{id}", self.remove_instance),
+        ):
+            add(method, path, self.signed_in(handler))
+        return app
+
+    # Who may ask
+
+    @web.middleware
+    async def guard(self, request, handler):
+        """Nothing behind this is reached through a foreign name or from a foreign web page."""
+        try:
+            scheme, host = self.reach.origin(request)
+            if not self.reach.answers_to(host):
+                raise Refused(421, "The panel doesn't answer to this address. If it is yours, add its host name to "
+                                   "ICETUNE_ADMIN_NAMES (docs/ADMIN.md).")
+            if request.method not in ("GET", "HEAD") and request.headers.getall("Origin", []) != [f"{scheme}://{host}"]:
+                raise Refused(403, "This request didn't come from the panel's own page. Behind a reverse proxy, check "
+                                   "ICETUNE_ADMIN_PROXY and the headers it sends (docs/ADMIN.md).")
+            request["secure"] = scheme == "https"
+            response = await handler(request)
+        except Refused as err:
+            response = web.json_response({"error": err.text}, status=err.status)
+        except web.HTTPException as err:
+            response = web.json_response({"error": err.reason}, status=err.status)
+            if "Allow" in err.headers:
+                response.headers["Allow"] = err.headers["Allow"]
+        except ConnectionError:
+            raise
+        except Exception:
+            route = request.match_info.route.resource
+            logger.exception("a fault at %s %s", request.method, route and route.canonical)
+            response = web.json_response({"error": "A fault in IceTune; see its log."}, status=500)
+        response.headers.update(HEADERS)
+        return add_headers(response)
+
+    @staticmethod
+    def cookie(request) -> str:
+        """The prefix makes browsers refuse the cookie from anyone but this host over HTTPS."""
+        return "__Host-icetune_admin" if request["secure"] else "icetune_admin"
+
+    def signed_in(self, handler):
+        """`handler(request, session)` for signed-in browsers."""
+        async def check(request):
+            secret = request.cookies.get(self.cookie(request), "")
+            session = self.admins.session(secret, use="poll" not in request.query) if secret else None
+            if not session:
+                raise Refused(401, "Sign in first.")
+            return await handler(request, session)
+
+        return check
+
+    async def body(self, request) -> dict:
+        if request.content_type != "application/json":
+            raise Refused(415, "The body must be JSON.")
+        try:
+            data = json.loads(await request.read())
+        except (ValueError, RecursionError, web.RequestPayloadError):
+            data = None
+        if not isinstance(data, dict):
+            raise Refused(400, "The body must be a JSON object.")
+        return data
+
+    def page(self, content: str, kind: str):
+        async def show(_request):
+            return web.Response(text=content, content_type=kind, charset="utf-8")
+
+        return show
+
+    # Signing in
+
+    async def sign_in(self, request):
+        """The right code always works, so that nobody can lock the administrator out with wrong ones. What keeps
+        strangers from guessing is its 80 random bits; the limit keeps their work and the log small."""
+        data = await self.body(request)
+        code = data.get("code")
+        browser = clean(request.headers.get("User-Agent", ""))[:200] or "unknown"
+        secret = self.admins.sign_in(code, browser) if isinstance(code, str) and len(code) <= 100 else None
+        if not secret:
+            now = clock()
+            self.wrong = [at for at in self.wrong if now - at < WINDOW]
+            if len(self.wrong) >= WRONG_CODES:
+                raise Refused(429, "Too many wrong codes. Only the right one is answered now.")
+            self.wrong.append(now)
+            self.admins.note_wrong_code()
+            raise Refused(403, "That code is wrong, used or older than 15 minutes.")
+        response = web.json_response({})
+        response.set_cookie(self.cookie(request), secret, max_age=LIFE, httponly=True, samesite="Strict",
+                            secure=request["secure"], path="/")
+        return response
+
+    async def new_code(self, _request, session):
+        return web.json_response({"code": self.admins.new_code(session.id)})
+
+    async def end_session(self, request, session):
+        id = request.match_info["id"]
+        if not self.admins.end(session.id if id == "mine" else id, session.id):
+            raise Refused(404, "This session has ended already.")
+        response = web.json_response({})
+        if id in ("mine", session.id):
+            response.del_cookie(self.cookie(request), path="/", secure=request["secure"], httponly=True,
+                                samesite="Strict")
+        return response
+
+    async def end_others(self, _request, session):
+        return web.json_response({"ended": self.admins.end_all(session.id)})
+
+    # What is there
+
+    async def state(self, request, session):
+        kept = {wanted.id: wanted for wanted in self.config.instances()}
+        return web.json_response({
+            "version": icetune.__version__,
+            "warning": None if request["secure"] or self.reach.local else PLAIN,
+            "runner": "ok" if self.supervisor.launcher else "failed",
+            "scopes": SCOPES,
+            "clients": [{"id": c.id, "name": c.name, "scopes": c.scopes} for c in self.config.clients()],
+            "connectors": [{"id": m.id, "name": m.name, "summary": m.data.get("summary", ""), "multiple": m.multiple,
+                            "settings": m.data.get("settings", [])} for m in self.connectors.values()],
+            "instances": [self.shown(name, self.supervisor.instances.get(name), kept.get(name))
+                          for name in dict.fromkeys([*kept, *self.supervisor.instances])],
+            "sessions": [{"id": s.id, "browser": s.browser, "method": s.method, "created": s.created, "used": s.used,
+                          "mine": s.id == session.id} for s in self.admins.sessions()],
+            "log": self.admins.log(),
+        })
+
+    def shown(self, name, instance, kept) -> dict:
+        """Without secrets: only which of them are set. What the terminal changed counts after a restart, so an instance
+        can be only running or only in the settings."""
+        connector = kept.connector if kept else instance.connector
+        manifest, values = self.connectors.get(connector), dict(kept.settings) if kept else {}
+        secret = {key for key in values if not manifest or key in self.secret_keys(manifest)}
+        title = kept and kept.name or (instance.title if instance else manifest.name if manifest else connector)
+        if not instance:
+            problem = "Added from the terminal. It runs when IceTune starts again, or when you save it here."
+        elif not kept:
+            problem = "It was removed from the terminal, and runs until IceTune starts again or you remove it here."
+        else:
+            problem = instance.problem
+        return {"id": name, "name": title, "connector": connector, "problem": problem,
+                "status": shown_status(instance) if instance else "disabled", "known": bool(kept and manifest),
+                "settings": {k: v for k, v in values.items() if k not in secret}, "secrets": sorted(secret)}
+
+    @staticmethod
+    def secret_keys(manifest) -> set[str]:
+        return {s["key"] for s in manifest.data.get("settings", []) if s["type"] == "secret"}
+
+    # Apps
+
+    async def add_client(self, request, session):
+        """The only answer that ever holds the token."""
+        data = await self.body(request)
+        name, scopes = text(data, "name"), data.get("scopes")
+        if not isinstance(scopes, list) or not scopes or not all(s in SCOPES for s in scopes if isinstance(s, str)) \
+                or not all(isinstance(s, str) for s in scopes):
+            raise Refused(400, "scopes: choose at least one")
+        client, token = self.config.add_client(name, scopes)
+        self.admins.note(session.id, "added an app", f"{name} ({', '.join(client.scopes)})")
+        return web.json_response({"id": client.id, "token": token})
+
+    async def remove_client(self, request, session):
+        client = self.config.client(request.match_info["id"])
+        if not client or not self.config.remove_client(client.id):
+            raise Refused(404, "This app was removed already.")
+        self.admins.note(session.id, "removed an app", client.name)
+        return web.json_response({})
+
+    # Connector instances
+
+    def wanted(self, data: dict, manifest, before: dict) -> tuple[str | None, dict]:
+        """Name and settings as the form sends them. An empty field counts as not set, a secret that isn't sent stays as
+        it was."""
+        values = data.get("settings")
+        if not isinstance(values, dict):
+            raise Refused(400, "settings: must be an object")
+        kept = {key: before[key] for key in self.secret_keys(manifest) if key in before and key not in values}
+        values = {key: value for key, value in values.items() if value not in (None, "")} | kept
+        try:
+            settings.resolve(manifest, values)
+        except settings.SettingsError as err:
+            raise Refused(400, str(err)) from None
+        return text(data, "name") if data.get("name") else None, values
+
+    async def add_instance(self, request, session):
+        data = await self.body(request)
+        id, manifest = data.get("id"), self.connectors.get(str(data.get("connector")))
+        if not isinstance(id, str) or not INSTANCE.fullmatch(id):
+            raise Refused(400, "id: must be 1 to 64 of a-z, 0-9 and hyphens")
+        if not manifest:
+            raise Refused(400, "connector: there is no such connector")
+        async with self.changing:
+            if not manifest.multiple and any(i.connector == manifest.id for i in self.config.instances()):
+                raise Refused(409, f"{manifest.name} can be set up only once.")
+            name, values = self.wanted(data, manifest, {})
+            if id in self.supervisor.instances:
+                raise Refused(409, "That id is taken.")
+            try:
+                self.config.add_instance(id, manifest.id, name, values)
+            except sqlite3.IntegrityError:
+                raise Refused(409, "That id is taken.") from None
+            self.supervisor.add(id, manifest, values).title = name or manifest.name
+        self.admins.note(session.id, "added a connector", f"{id} ({manifest.id})")
+        return web.json_response({})
+
+    async def change_instance(self, request, session):
+        data = await self.body(request)
+        async with self.changing:
+            kept = self.kept(request)
+            manifest = self.connectors.get(kept.connector)
+            if not manifest:
+                raise Refused(409, "This version of IceTune doesn't have its connector.")
+            name, values = self.wanted(data, manifest, kept.settings)
+            self.config.change_instance(kept.id, name, values)
+            await self.supervisor.replace(kept.id, manifest, values, name or manifest.name)
+        self.admins.note(session.id, "changed a connector", kept.id)
+        return web.json_response({})
+
+    async def remove_instance(self, request, session):
+        async with self.changing:
+            id = request.match_info["id"]
+            removed = self.config.remove_instance(id)
+            if id in self.supervisor.instances:
+                await self.supervisor.remove(id)
+            elif not removed:
+                raise Refused(404, "This connector was removed already.")
+        self.admins.note(session.id, "removed a connector", id)
+        return web.json_response({})
+
+    def kept(self, request):
+        for found in self.config.instances():
+            if found.id == request.match_info["id"]:
+                return found
+        raise Refused(404, "This connector was removed already.")

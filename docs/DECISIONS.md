@@ -111,3 +111,17 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   licence would be one more thing to get wrong
 - **2027-01-01** · decision · session (owner may veto) · With data it can't use, IceTune names the file, keeps running
   without serving and tries again every 10 seconds — _why:_ ending would make Docker start it over and over
+- **2027-01-01** · decision · coordinating session (owner may veto) · The admin panel has no password. A command on the
+  server prints a code that works once within 15 minutes and signs a browser in for 30 days since its last use, 90 at
+  most. Signing in through IceSSO comes later and needs a fresh code to be linked — _why:_ no default password to
+  forget to change and none to leak; whoever can run the command controls IceTune anyway
+- **2027-01-01** · decision · coordinating session (owner may veto) · The panel has a port of its own (8741), published on
+  127.0.0.1; `ICETUNE_ADMIN_ADDRESS` opens it to the home network — _why:_ a proxy for the client API must not expose the
+  panel, and a panel nobody opened on purpose shouldn't be reachable
+- **2027-01-01** · decision · session (owner may veto) · The right code is accepted even while wrong ones are limited —
+  _why:_ otherwise anybody in the network could lock the administrator out; 80 random bits can't be guessed
+- **2027-01-01** · decision · session (owner may veto) · A wrong setting of the panel turns only the panel off — _why:_ the
+  music shouldn't stop for it, and the log names the setting
+- **2027-01-01** · decision · session (owner may veto) · The panel refuses public addresses and 0.0.0.0 as
+  `ICETUNE_ADMIN_ADDRESS`, and answers only to host names in its settings — _why:_ it is meant for the home network, and
+  a foreign web page could otherwise reach it through the administrator's browser (DNS rebinding)

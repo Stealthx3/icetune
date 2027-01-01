@@ -6,9 +6,12 @@
   python -m icetune client list | client remove ID
   python -m icetune instance add ID CONNECTOR [--name NAME] [--set KEY=VALUE ...]
   python -m icetune instance list | instance remove ID
+  python -m icetune admin code            a code to sign in to the panel with, and where the panel is
+  python -m icetune admin sessions | admin end-sessions
 
 A change to clients counts at once, one to instances after a restart. Settings come from the environment: ICETUNE_DATA
-(default /data), ICETUNE_EXTENSIONS (/extensions), ICETUNE_ADDRESS (all) and ICETUNE_PORT (8740).
+(default /data), ICETUNE_EXTENSIONS (/extensions), ICETUNE_ADDRESS (all) and ICETUNE_PORT (8740). Those of the panel,
+ICETUNE_ADMIN_*, are in docs/ADMIN.md.
 """
 import argparse
 import asyncio
@@ -17,12 +20,17 @@ import json
 import logging
 import os
 import signal
+import socket
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 from aiohttp import web
 
+from icetune.admin.reach import PORT, Reach, ReachError
+from icetune.admin.server import Panel
+from icetune.admin.store import TERMINAL, Admins
 from icetune.api.server import Api, Runner
 from icetune.api.store import SCOPES, Config, DataError, Register
 from icetune.runner.launcher import CONTROL, INSTANCE
@@ -69,8 +77,17 @@ async def open_data(data: Path, stop: asyncio.Event) -> tuple[Config, Register] 
     return None
 
 
-async def serve(data: Path, extensions: Path, address: str | None, port: int, control: str = CONTROL, ready=None):
-    """Serve until SIGTERM or SIGINT. `ready`, a future, gets the port."""
+async def listen(stack: contextlib.AsyncExitStack, app: web.Application, address: str | None, port: int) -> int:
+    runner = Runner(app, shutdown_timeout=2)
+    await runner.setup()
+    stack.push_async_callback(runner.cleanup)
+    await web.TCPSite(runner, address, port).start()
+    return runner.addresses[0][1]
+
+
+async def serve(data: Path, extensions: Path, address: str | None, port: int, control: str = CONTROL, ready=None,
+                admin_port: int = PORT, env=os.environ):
+    """Serve until SIGTERM or SIGINT. `ready`, a future, gets the ports of the client API and the panel."""
     stop, loop = asyncio.Event(), asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(number, stop.set)
@@ -80,18 +97,18 @@ async def serve(data: Path, extensions: Path, address: str | None, port: int, co
     try:
         async with Supervisor(extensions, control) as supervisor:
             start_instances(config, supervisor)
-            runner = Runner(Api(config, register, supervisor).app(), shutdown_timeout=2)
-            await runner.setup()
-            try:
-                site = web.TCPSite(runner, address, port)
-                await site.start()
-                port = runner.addresses[0][1]
+            async with contextlib.AsyncExitStack() as stack:
+                port = await listen(stack, Api(config, register, supervisor).app(), address, port)
                 logger.info("serving on port %d", port)
+                try:
+                    panel = Panel(config, supervisor, Reach.of(env)).app()
+                    admin_port = await listen(stack, panel, address, admin_port)
+                    logger.info("the panel is on port %d", admin_port)
+                except ReachError as err:  # the music goes on without it
+                    logger.error("no panel: %s", err)
                 if ready:
-                    ready.set_result(port)
+                    ready.set_result((port, admin_port))
                 await stop.wait()
-            finally:
-                await runner.cleanup()
     finally:
         config.close()
         register.close()
@@ -100,12 +117,15 @@ async def serve(data: Path, extensions: Path, address: str | None, port: int, co
 def change_clients(config: Config, args):
     if args.action == "add":
         client, token = config.add_client(args.name, args.scope or ["catalogue", "stream"])
+        Admins(config).note(TERMINAL, "added an app", f"{args.name} ({', '.join(client.scopes)})")
         print(f"client {client.id}. Its token is shown only now:\n{token}")
     elif args.action == "list":
         for client in config.clients():
             print(client.id, client.name, " ".join(client.scopes), sep="\t")
     elif not config.remove_client(args.id):
         sys.exit("no such client")
+    else:
+        Admins(config).note(TERMINAL, "removed an app", args.id)
 
 
 def change_instances(config: Config, args):
@@ -118,15 +138,36 @@ def change_instances(config: Config, args):
         for pair in args.set or []:
             key, _, value = pair.partition("=")
             if kinds.get(key) == "secret":
-                sys.exit(f"{key}: secrets don't belong on a command line; the admin panel will take them")
+                sys.exit(f"{key}: secrets don't belong on a command line; enter it on the panel")
             values[key] = json.loads(value) if kinds.get(key) in ("integer", "boolean") else value
         settings.resolve(manifest, values)
         config.add_instance(args.id, args.connector, args.name, values)
+        Admins(config).note(TERMINAL, "added a connector", f"{args.id} ({args.connector})")
     elif args.action == "list":
         for it in config.instances():
             print(it.id, it.connector, it.name or "", sep="\t")
     elif not config.remove_instance(args.id):
         sys.exit("no such instance")
+    else:
+        Admins(config).note(TERMINAL, "removed a connector", args.id)
+
+
+def manage_panel(config: Config, args):
+    admins = Admins(config)
+    if args.action == "code":
+        try:
+            reach = Reach.of(os.environ).told()
+        except ReachError as err:
+            sys.exit(f"The panel is off: {err}")
+        print(f"Sign-in code, for one use within 15 minutes:\n\n  {admins.new_code(TERMINAL)}\n", *reach, sep="\n")
+        with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", PORT), timeout=2):
+            return
+        print("The panel isn't running here right now. Start IceTune first.")
+    elif args.action == "sessions":
+        for it in admins.sessions():
+            print(it.id, time.strftime("%Y-%m-%d %H:%M", time.localtime(it.used)), it.browser, sep="\t")
+    else:
+        print(f"{admins.end_all(TERMINAL)} ended")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -146,6 +187,9 @@ def parser() -> argparse.ArgumentParser:
     add.add_argument("--set", action="append", metavar="KEY=VALUE")
     instance.add_parser("list")
     instance.add_parser("remove").add_argument("id")
+    admin = commands.add_parser("admin").add_subparsers(dest="action", required=True)
+    for action in ("code", "sessions", "end-sessions"):
+        admin.add_parser(action)
     return top
 
 
@@ -163,7 +207,7 @@ def main(argv=None):
     except DataError as err:
         sys.exit(str(err))
     try:
-        (change_clients if args.command == "client" else change_instances)(config, args)
+        {"client": change_clients, "instance": change_instances, "admin": manage_panel}[args.command](config, args)
     except settings.SettingsError as err:
         sys.exit(str(err))
     except ValueError as err:

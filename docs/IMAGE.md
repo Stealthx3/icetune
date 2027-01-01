@@ -9,7 +9,8 @@ is the reference set-up. No image is published yet.
 docker compose build
 ```
 
-Write the fixture provider's test files, add it, and make a token, which is shown once:
+Write the fixture provider's test files, add it, and make a token, which is shown once. The last two also work on the
+[admin panel](ADMIN.md):
 
 ```bash
 docker compose run --rm --no-deps icetune python -m icetune.connectors.fixture.library /extensions/fixture/fixtures
@@ -57,8 +58,8 @@ none. The ways without them are in [RUNNER.md](RUNNER.md#alternatives).
 
 **If the host doesn't allow this, no connector runs.** The runner checks its container before it does anything: user,
 rights, `no-new-privileges`, system-call filter, read-only root, no network, scratch folder, no other writable
-place. If one is wrong, it ends and names it in its log (`wrong setting: ...`). `/health` then says `failed` with 503, and lists answer 502. There is no
-switch to run connectors without protection.
+place. If one is wrong, it ends and names it in its log (`wrong setting: ...`). `/health` then says `failed` with 503,
+and lists answer 502. There is no switch to run connectors without protection.
 
 **What isn't checked,** so leave it as `compose.yaml` has it:
 
@@ -115,5 +116,5 @@ nothing: the result is an artifact of its run, kept for three days.
 ## Test
 
 `tests/image/run.sh` builds the image, starts `compose.yaml`, lists, resolves and plays the fixture provider through the
-real runner, compares the notice with the packages, stops and starts the runner, opens its container in eight ways that it
+real runner, uses the admin panel in Chrome (on x86_64, with pictures kept as the artifact `panel`), compares the notice with the packages, stops and starts the runner, opens its container in eight ways that it
 has to refuse, and starts everything again from its volumes. CI runs it on both architectures; nothing is pushed.

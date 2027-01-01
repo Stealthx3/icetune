@@ -23,7 +23,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [x] Connector runtime, manifest format and SDK, with capability flags (search, browse, resolve, live, download,
       import; the last two get their operations in F4 and F3)
 - [x] Fixture provider as the first connector (local test files with known tags)
-- [ ] Test player and minimal admin panel
+- [x] Minimal admin panel: apps' tokens, connector instances and their state
+- [ ] Test player
 - [ ] CI that builds the image; test builds to the IceSuite test repository, release images to GitHub Container
       Registry (needs the GitHub repository)
 - [ ] Exit check: the container starts from its image, and the test player connects with its token and lists fixture
