@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -25,6 +26,10 @@ def seen(*keys, art=None):
 
 def rows(register, table="items"):
     return register.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+def entries(register):
+    return dict(register.db.execute("SELECT instance, sum(entries) FROM sizes GROUP BY instance"))
 
 
 def tidy(register):
@@ -54,21 +59,21 @@ def test_the_longest_unseen_go_first_and_from_who_has_most(small, monkeypatch):
     monkeypatch.setattr(store, "day", lambda: 99_999)
     small.remember("many", seen(*(f"k{n}" for n in range(30)), art=True), "feed")  # seen again later
     more = [k.id for k in small.remember("many", seen("x", "y"), "feed")]
-    assert small.over() and tidy(small) == 1  # a small piece at a time
+    assert small.over() and tidy(small) == 1
     assert all(small.items(few)) and all(small.items(more)) and all(small.items(many[:30]))
-    assert [n for n, known in enumerate(small.items(many)) if not known] == list(range(30, 40))
-    assert rows(small, "art") == 90  # its pictures went, too
+    assert [n for n, known in enumerate(small.items(many)) if not known] == [30, 31, 32]
+    assert rows(small, "art") == 97  # its pictures went, too
     assert not small.over() and not small.full
 
 
 def test_what_apps_use_stays(small):
     ids = [k.id for k in small.remember("one", seen(*(f"k{n}" for n in range(100))), "feed")]
-    for id in ids[:95]:
+    for id in ids[:78]:
         assert small.open(id).id == id
-    small.join(ids[95], ids[96])
+    small.join(ids[78], ids[79])
     small.remember("one", seen(*(f"new{n}" for n in range(20))), "feed")
     tidy(small)
-    assert all(small.items(ids[:97])) and not any(small.items(ids[97:]))
+    assert all(small.items(ids[:80])) and not any(small.items(ids[80:]))
 
 
 def test_a_register_full_of_what_apps_use(small):
@@ -79,6 +84,69 @@ def test_a_register_full_of_what_apps_use(small):
     old, new = small.remember("one", seen("k0", "new"), "feed")
     assert old.id == ids[0] and new is None  # nothing that is there is lost, and nothing new comes in
     assert rows(small) == 120
+
+
+def test_nearly_full_of_what_apps_use(small):
+    """What comes in then must not leave again at once: apps would get ids that lead nowhere."""
+    ids = [k.id for k in small.remember("one", seen(*(f"k{n}" for n in range(94))), "feed")]
+    for id in ids:
+        small.open(id)
+    assert not small.full
+    for page in range(10):
+        new = [k.id for k in small.remember("one", seen(*(f"{page}-{n}" for n in range(3))), "feed")]
+        tidy(small)
+        assert all(small.items(new)) and rows(small) <= 100
+    small.open(new[0])
+    assert small.full and small.remember("one", seen("more"), "feed") == [None]
+    assert all(small.items(new))
+
+
+def test_a_full_register_knows_it_from_the_start(small, tmp_path):
+    for known in small.remember("one", seen(*(f"k{n}" for n in range(96))), "feed"):
+        small.open(known.id)
+    again = Register(tmp_path)
+    assert again.full
+    again.close()
+
+
+def test_what_is_used_does_not_cost_a_source_its_new_entries(small):
+    for known in small.remember("used", seen(*(f"k{n}" for n in range(60))), "feed"):
+        small.open(known.id)
+    fresh = [k.id for k in small.remember("used", seen(*"abcde"), "feed")]
+    small.remember("other", seen(*(f"k{n}" for n in range(40))), "feed")
+    tidy(small)
+    assert all(small.items(fresh)) and rows(small) == 99
+
+
+def test_few_large_entries_make_room_before_many_small_ones(tmp_path, monkeypatch):
+    for name, value in (("MAX_BYTES", 1_000_000), ("PIECE", 10)):
+        monkeypatch.setattr(store, name, value)
+    register = Register(tmp_path)
+    small = [k.id for k in register.remember("small", seen(*(f"k{n}" for n in range(400))), "feed")]
+    for n in range(10):
+        register.remember("large", [(f"{n}-{m}", entry("x" * 500) | {"subtitle": "y" * 20_000}, None)
+                                    for m in range(5)], "feed")
+        tidy(register)
+    assert all(register.items(small)) and 0 < rows(register) - 400 < 50 and not register.full
+    register.close()
+
+
+def test_the_sizes_are_right(small):
+    """They are counted as entries come and go."""
+    def check():
+        assert small.db.execute("SELECT instance, kept, entries, bytes FROM sizes WHERE entries ORDER BY 1, 2"
+                                ).fetchall() == small.db.execute("SELECT instance, kept, count(*), sum(size) "
+                                                                 "FROM items GROUP BY 1, 2 ORDER BY 1, 2").fetchall()
+
+    ids = [k.id for k in small.remember("one", seen(*(f"k{n}" for n in range(70)), art=True), "feed")]
+    small.remember("two", seen(*(f"k{n}" for n in range(45))), "feed")
+    check()
+    small.open(ids[3])
+    small.join(ids[5], ids[6])
+    small.remember("one", [(key, item | {"subtitle": "longer"}, art) for key, item, art in seen("k3", "k9")], "feed")
+    check()
+    tidy(small)
+    check()
 
 
 def test_its_bytes_have_a_limit_too(tmp_path, monkeypatch):
@@ -145,6 +213,49 @@ def test_a_list_that_lost_entries_is_partial(lab):  # noqa: F811
     lab(test)
 
 
+def test_a_list_that_lost_all_its_entries_starts_again(lab):  # noqa: F811
+    async def test(it):
+        await it.shelf("one", "a", "b")
+        page = await it.good("/api/v1/search?q=x&limit=1")
+        it.register.db.execute("DELETE FROM items")
+        assert await it.problem(f"/api/v1/search?q=x&limit=1&cursor={page['next']}") == "cursor-expired"
+
+    lab(test)
+
+
+def test_while_room_is_made_an_app_waits(lab, monkeypatch):  # noqa: F811
+    for name, value in (("MAX_ENTRIES", 2), ("SLACK", 0)):
+        monkeypatch.setattr(store, name, value)
+
+    async def test(it):
+        await it.shelf("one", "a", "b")
+        monkeypatch.setattr(Register, "make_room", lambda self: False)
+        await it.good("/api/v1/search?q=x")
+        SHELVES["one"].items = OnShelf("c").items
+        status, headers, body = await it.ask("/api/v1/search?q=x")
+        assert status == 429 and body["type"].endswith("rate-limited") and headers["Retry-After"]
+
+    lab(test)
+
+
+def test_looking_into_an_item_keeps_it_only_with_an_answer(lab):  # noqa: F811
+    async def test(it):
+        shelf = await it.shelf("one", "a")
+        shelf.items = {"a": sdk.Item("a", "folder", "a", browsable=True)}
+        id = await it.first()
+
+        def kept():
+            return it.register.db.execute("SELECT kept FROM items WHERE id = ?", (id,)).fetchone()[0]
+
+        shelf.acts = {"browse": sdk.ConnectorError("no")}
+        assert await it.problem(f"/api/v1/browse?parent={id}") == "source-failed" and not kept()
+        shelf.acts = {}
+        await it.good(f"/api/v1/browse?parent={id}")
+        assert kept()
+
+    lab(test)
+
+
 def test_a_full_register_shows(panel, monkeypatch):  # noqa: F811
     for name, value in (("MAX_ENTRIES", 2), ("SLACK", 0)):
         monkeypatch.setattr(store, name, value)
@@ -152,14 +263,18 @@ def test_a_full_register_shows(panel, monkeypatch):  # noqa: F811
     async def test(it):
         shelf = await it.it.shelf("one", "a", "b")
         await it.sign_in()
-        for item in (await it.it.good("/api/v1/search?q=x"))["items"]:
-            await it.it.good(f"/api/v1/items/{item['id']}")  # an app opens both
+        one, two = (await it.it.good("/api/v1/search?q=x"))["items"]
+        await it.it.good(f"/api/v1/items/{one['id']}")
         assert (await it.good("GET", "/api/state"))["register"] is None
+        await it.it.good(f"/api/v1/items/{two['id']}")
+        assert "full" in (await it.good("GET", "/api/state"))["register"]
         shelf.items = OnShelf("a", "b", "c").items
         page = await it.it.good("/api/v1/search?q=x")
         assert [i["title"] for i in page["items"]] == ["a", "b"] and page["partial"]
-        assert "full" in page["errors"][0]["problem"]["detail"]
-        assert "full" in (await it.good("GET", "/api/state"))["register"]
+        assert page["errors"][0]["problem"]["type"].endswith("register-full")
+        shelf.items = OnShelf("c").items
+        status, _, body = await it.it.ask("/api/v1/search?q=x")  # an empty list would look like "nothing found"
+        assert status == 507 and body["type"].endswith("register-full")
 
     panel(test)
 
@@ -174,10 +289,10 @@ def test_the_size_of_a_register(tmp_path, capsys):
         }, f"album-{part}/cover.jpg") for n in range(200)], "feed")
     filled = time.monotonic() - began
     each = register.bytes() / rows(register)
-    register.counts["one"] += store.MAX_ENTRIES
+    capsys_limit, store.MAX_ENTRIES = store.MAX_ENTRIES, 50_000
     began = time.monotonic()
     register.make_room()
-    piece = time.monotonic() - began
+    piece, store.MAX_ENTRIES = time.monotonic() - began, capsys_limit
     with capsys.disabled():
         print(f"\nregister: {each:.0f} bytes an entry, {filled / 500 * 1000:.1f} ms a page, "
               f"{piece * 1000:.1f} ms a piece")
@@ -304,7 +419,7 @@ def test_to_version_3(tmp_path):
     assert register.item("id-files").sources[0].connector == "fixture"  # the id stays
     assert register.item("id-removed").sources[0].connector == ""  # whose it was, nobody knows any more
     assert register.art("art-files") == ("files", "a.png", "fixture")
-    assert register.counts == {"files": 1, "removed": 1}
+    assert entries(register) == {"files": 1, "removed": 1}
     config.close()
     register.close()
     for name, was in before.items():
@@ -327,13 +442,103 @@ def test_without_a_copy_nothing_is_changed(tmp_path, monkeypatch, why):
         else:
             (tmp_path / "register.db.version-2.new").mkdir()
         before = version(tmp_path / "register.db")
-        with pytest.raises(DataError, match="copy.*Nothing was changed") as caught:
+        with pytest.raises(DataError, match="(?s)copy.*[Nn]ot changed: register.db") as caught:
             Register(tmp_path)
         assert "register.db" in str(caught.value) and version(tmp_path / "register.db") == before
         assert not (tmp_path / "register.db.version-2").exists()
     shutil.rmtree(tmp_path / "register.db.version-2.new", ignore_errors=True)
     Register(tmp_path).close()  # goes on once that is put right
     assert version(tmp_path / "register.db")[0] == 3
+
+
+def test_a_failed_change_keeps_its_copy_for_the_next_try(tmp_path, monkeypatch, caplog):
+    """A large register would otherwise be copied again every ten seconds. And the log says what goes on."""
+    caplog.set_level("INFO")
+    monkeypatch.setattr(store, "EVERY", 0.05)
+    version_2(tmp_path)
+    run = store.run
+
+    def full(db, script):
+        time.sleep(0.2)
+        raise sqlite3.OperationalError("database or disk is full")
+
+    copy = tmp_path / "register.db.version-2"
+    monkeypatch.setattr(store, "run", full)
+    with pytest.raises(DataError, match="full"):
+        Register(tmp_path)
+    assert "register.db changes for this version" in caplog.text and "adding columns to register.db" in caplog.text
+    first = copy.stat()
+    with pytest.raises(DataError, match="full"):
+        Register(tmp_path)
+    assert (copy.stat().st_ino, copy.stat().st_mtime_ns) == (first.st_ino, first.st_mtime_ns)
+    monkeypatch.setattr(store, "run", run)
+    db = sqlite3.connect(tmp_path / "register.db", autocommit=True)
+    db.execute("DELETE FROM items WHERE instance = 'removed'")  # an older IceTune ran meanwhile
+    db.close()
+    register = Register(tmp_path)
+    assert copy.stat().st_ino != first.st_ino and entries(register) == {"files": 1}
+    assert "register.db is ready" in caplog.text
+    register.close()
+
+
+@pytest.mark.parametrize("why", ["nearly full", "can't be written"])
+def test_both_are_copied_before_either_changes(tmp_path, monkeypatch, why):
+    """Otherwise an older IceTune could read neither the new config.db nor a copy of the register."""
+    version_2(tmp_path)
+    before = {name: version(tmp_path / name) for name in ("config.db", "register.db")}
+    with monkeypatch.context() as patched:
+        if why == "nearly full":  # enough for config.db alone
+            usage = namedtuple("usage", "total used free")
+            free = 4 * (tmp_path / "config.db").stat().st_size
+            patched.setattr(shutil, "disk_usage", lambda _: usage(10**9, 10**9 - free, free))
+        else:
+            (tmp_path / "register.db.version-2.new").mkdir()
+        with pytest.raises(DataError, match="(?s)Not changed: config.db, register.db") as caught:
+            Config(tmp_path)  # also in the terminal
+        if why == "nearly full":
+            assert "needs" in str(caught.value) and "free" in str(caught.value)
+            assert not list(tmp_path.glob("*version-2*"))
+    assert {name: version(tmp_path / name) for name in before} == before
+
+
+def test_a_start_between_the_two_changes_goes_on(tmp_path, monkeypatch):
+    version_2(tmp_path)
+    Config(tmp_path).close()  # and then the computer went off
+    copies = {name: (tmp_path / f"{name}.version-2").stat().st_ino for name in ("config.db", "register.db")}
+    assert version(tmp_path / "config.db")[0] == 3 and version(tmp_path / "register.db")[0] == 2
+    config, register = opened(tmp_path)
+    assert register.item("id-files").sources[0].connector == "fixture"
+    assert copies == {name: (tmp_path / f"{name}.version-2").stat().st_ino for name in copies}
+    assert version(tmp_path / "register.db")[0] == 3 and version(tmp_path / "register.db.version-2")[0] == 2
+    config.close()
+    register.close()
+
+
+def test_a_broken_off_copy_does_not_count(tmp_path):
+    version_2(tmp_path)
+    (tmp_path / "register.db.version-2.new").write_bytes(b"half")
+    config, register = opened(tmp_path)
+    assert version(tmp_path / "register.db.version-2")[0] == 2 and not list(tmp_path.glob("*.new*"))
+    config.close()
+    register.close()
+
+
+def test_a_change_that_fails_is_tried_less_and_less_often(tmp_path, monkeypatch, caplog):
+    version_2(tmp_path)
+    monkeypatch.setattr(command, "RETRY", 0.01)
+    monkeypatch.setattr(command, "RETRY_MOST", 0.04)
+    monkeypatch.setattr(store, "run", lambda db, script: db.execute("no such thing"))
+
+    async def test():
+        stop = asyncio.Event()
+        opening = asyncio.create_task(command.open_data(tmp_path, stop))
+        await until(lambda: caplog.text.count("Trying again") >= 4)
+        stop.set()
+        assert await opening is None
+
+    asyncio.run(test())
+    waits = [float(w) for w in re.findall(r"Trying again in ([\d.]+) seconds", caplog.text)]
+    assert waits[:4] == [0.01, 0.02, 0.04, 0.04]
 
 
 def test_a_new_file_needs_no_copy(tmp_path):
