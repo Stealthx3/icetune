@@ -415,7 +415,7 @@ def version(path):
 
 
 def opened(folder):
-    return asyncio.run(command.open_data(folder, asyncio.Event()))
+    return asyncio.run(asyncio.wait_for(command.open_data(folder, asyncio.Event()), 8))  # it would try for ever
 
 
 def test_to_version_3(tmp_path):
