@@ -16,6 +16,7 @@ h2 { font-size: 1.15rem; margin: 1rem 0 .25rem; }
 .problem { color: var(--bad); margin: .25rem 0; }
 .grow { flex: 1 1 14rem; min-width: 0; }
 .row { display: flex; gap: .5rem; }
+.row button { flex: none; }
 .list { list-style: none; margin: .5rem 0; padding: 0; border: 1px solid var(--line); border-radius: .5rem; }
 .list:empty { display: none; }
 .list > li { padding: .5rem .8rem; display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; }
