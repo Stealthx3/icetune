@@ -19,7 +19,7 @@ from icetune import __main__ as command
 from icetune import api, sdk
 from icetune import manifest as manifests
 from icetune.api import catalogue, problems, server, streams
-from icetune.api.store import Config, Register
+from icetune.api.store import Config, NewerFile, Register
 from icetune.connectors.fixture import library
 from icetune.runner import wire
 from icetune.runtime import supervisor
@@ -631,7 +631,8 @@ def test_metadata_with_everything(lab):
     lab(test)
 
 
-def test_an_older_icetune_leaves_newer_files_alone(tmp_path):
+def test_an_older_icetune_leaves_newer_files_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("ICETUNE_DATA", str(tmp_path))
     for kept, name in ((Config, "config.db"), (Register, "register.db")):
         kept(tmp_path).close()
         kept(tmp_path).close()  # its own files are fine
@@ -640,8 +641,10 @@ def test_an_older_icetune_leaves_newer_files_alone(tmp_path):
         assert version == 1
         db.execute("PRAGMA user_version = 2")
         db.close()
-        with pytest.raises(Exception, match="newer version"):
+        with pytest.raises(NewerFile, match="newer version"):
             kept(tmp_path)
+    with pytest.raises(SystemExit, match="newer version"):
+        command.main(["client", "list"])
 
 
 def test_ids_survive_a_restart(tmp_path):
@@ -954,11 +957,14 @@ def test_serving_from_start_to_stop(tmp_path):
     async def main():
         ready = asyncio.get_running_loop().create_future()
         serving = asyncio.create_task(command.serve(tmp_path, tmp_path / "extensions", "127.0.0.1", 0, control, ready))
-        async with asyncio.timeout(20), ClientSession(f"http://127.0.0.1:{await ready}") as http:
-            while (await (await http.get("/health")).json())["status"] != "ok":
+        headers = {"Authorization": f"Bearer {token}"}
+        async with asyncio.timeout(20), ClientSession(f"http://127.0.0.1:{await ready}", headers=headers) as http:
+            while (health := await (await http.get("/health")).json())["checks"]["instance:fixture"] != "ok":
                 await asyncio.sleep(0.05)
-            page = await (await http.get("/api/v1/browse", headers={"Authorization": f"Bearer {token}"})).json()
+            assert health["status"] == "degraded" and health["checks"]["instance:lost"] == "failed"
+            page = await (await http.get("/api/v1/browse")).json()
             assert [i["title"] for i in page["items"]] == ["Albums", "Artists", "Stations"]
+            assert page["partial"] and [e["instance"] for e in page["errors"]] == ["lost"]
             os.kill(os.getpid(), signal.SIGTERM)
             await serving
 
