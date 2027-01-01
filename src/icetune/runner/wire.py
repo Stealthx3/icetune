@@ -11,6 +11,9 @@ import struct
 HEADER = struct.Struct(">cI")
 STREAM_ID = 4  # audio frames begin with the number of the call they answer, as 4 big-endian bytes
 PIECE = 256 * 1024  # the most audio in one frame
+# The most characters of an error or log line that a connector's side sends. It doesn't cut shorter: IceTune removes
+# secrets first and cuts then, or half a secret could be left.
+TEXT = 80_000
 LIMITS = {
     b"J": 1024 * 1024,  # a JSON message
     b"B": STREAM_ID + PIECE,  # a piece of audio

@@ -39,7 +39,7 @@ def main() -> int:
         return 0  # IceTune closed the channel
     except Exception as err:
         try:
-            channel.sendall(wire.message({"fatal": f"{type(err).__name__}: {err}"[:500]}))
+            channel.sendall(wire.message({"fatal": f"{type(err).__name__}: {err}"[:wire.TEXT]}))
         except OSError:
             pass
         return 1

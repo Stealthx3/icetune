@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Runs connector instances: starts each through the runner, checks what it answers, and starts it again with a growing
-delay when it ends. No connector can take IceTune or another instance down with it."""
+delay when it ends. Every connector has limits on what it may send, leave open and use, so that one which misbehaves
+costs the others little."""
 import asyncio
 import contextlib
 import logging
 import random
 import time
+import traceback
 from pathlib import Path
 
 from icetune import manifest as manifests
@@ -13,7 +15,7 @@ from icetune.manifest import Manifest
 from icetune.runner import wire
 from icetune.runner.client import AsyncLauncher, LauncherError
 from icetune.runner.launcher import CONTROL
-from icetune.runtime import results, settings
+from icetune.runtime import results, settings, urls
 from icetune.runtime.channel import CallError, Channel
 from icetune.runtime.files import Folder
 
@@ -23,9 +25,12 @@ BUILT_IN = Path(__file__).resolve().parents[1] / "connectors"
 START_TIMEOUT = 30
 CALL_TIMEOUT = 20
 AUDIO_TIMEOUT = 30
+STOP_TIMEOUT = 2  # for the connector's own stop(), once its channel is closed
+RESERVED_MB = 96  # of the runner's memory, for its launcher and the connectors' scratch files (64 MB)
 MAX_DELAY = 300
 HEALTHY_AFTER = 120  # seconds of running after which an end counts as the first again
 LOG_LINES = 60  # a minute, per instance
+NOT_RUNNING = "the connector isn't running"  # why not is for the administrator: see Instance.problem
 
 
 def built_in() -> dict[str, Manifest]:
@@ -49,7 +54,8 @@ class Instance:
         self.settings = settings.resolve(manifest, values)
         self.secrets = settings.secrets(manifest, self.settings)
         self.folder = Folder(supervisor.extensions / manifest.id)
-        self.checker = results.Checker(manifest, self.settings, self.secrets)
+        self.redact = urls.Redactor(self.secrets)
+        self.checker = results.Checker(manifest, self.settings, self.secrets, self.log)
         self.channel = None
         self.status, self.problem, self.starts = "starting", None, 0
         self.lines = line_limit()
@@ -68,7 +74,7 @@ class Instance:
             except (CallError, LauncherError, wire.WireError, OSError) as err:
                 self.problem = self.redact(str(err))
             except Exception:
-                logger.exception("%s: unexpected", self.name)
+                logger.error("%s: unexpected: %s", self.name, self.redact(traceback.format_exc(), 20_000))
                 self.problem = "a fault in IceTune; see its log"
             self.status = "failed"
             if launcher.closed.done():
@@ -84,11 +90,11 @@ class Instance:
         memory = self.manifest.memory_mb
         with self.supervisor.room(memory):
             self.starts += 1
-            sock = await launcher.start(self.name, self.manifest.entry, memory, self.package)
-            task = None
+            sock = task = None
             try:
+                sock = await launcher.start(self.name, self.manifest.entry, memory, self.package)
                 reader, writer = await asyncio.open_connection(sock=sock)
-                channel = Channel(reader, writer, self.folder, self.log)
+                channel = Channel(reader, writer, self.folder, self.log, self.redact)
                 start = {"api": self.manifest.data["api"], "instance": self.name, "settings": self.settings}
                 task = asyncio.create_task(channel.run(start))
                 done, _ = await asyncio.wait([task, channel.ready], timeout=START_TIMEOUT,
@@ -109,9 +115,14 @@ class Instance:
                 if task:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
-                else:
+                    with contextlib.suppress(TimeoutError, LauncherError):
+                        async with asyncio.timeout(STOP_TIMEOUT):
+                            await asyncio.shield(launcher.ended(self.name))
+                elif sock:
                     sock.close()
-                with contextlib.suppress(LauncherError):  # it has usually ended by itself
+                # Always, even if the start was given up: the runner may have made the process by then. Usually it has
+                # ended by itself, which is an error here.
+                with contextlib.suppress(LauncherError):
                     await launcher.stop(self.name)
 
     async def _why(self, launcher):
@@ -130,12 +141,7 @@ class Instance:
             await asyncio.gather(self.task, return_exceptions=True)
         self.status, self.problem = "stopped", None
 
-    def redact(self, line: str) -> str:
-        for secret in self.secrets:
-            line = line.replace(secret, "[secret]")
-        return results.clean(line[:2000])
-
-    def log(self, line: str):
+    def log(self, line):
         if self.lines(time.monotonic()):
             logger.info("%s: %s", self.name, self.redact(line))
 
@@ -145,15 +151,16 @@ class Instance:
         if capability and capability not in self.manifest.capabilities:
             raise CallError("failed", f"{self.manifest.id} can't {capability}")
         if not self.channel:
-            raise CallError("unavailable", self.problem or "the connector is starting")
+            raise CallError("unavailable", NOT_RUNNING)
         return await self.channel.call(op, CALL_TIMEOUT, **args)
 
     def _checked(self, check, *args):
         try:
             return check(*args)
         except results.ResultError as err:
-            logger.warning("%s: refused an answer: %s", self.name, self.redact(str(err)))
-            raise CallError("failed", f"the connector's answer was refused: {err}") from None
+            problem = self.redact(str(err), 500)
+            logger.warning("%s: refused an answer: %s", self.name, problem)
+            raise CallError("failed", f"the connector's answer was refused: {problem}") from None
 
     async def search(self, query: str, kinds: list[str], limit: int, cursor: str | None = None):
         answer = await self._call("search", "search", query=query, kinds=kinds, limit=limit, cursor=cursor)
@@ -174,8 +181,10 @@ class Instance:
 
     def listen(self, key: str):
         """The audio of a stream that `resolve` answered with Held(). Close the generator to stop it."""
-        if "live" not in self.manifest.capabilities or not self.channel:
-            raise CallError("unavailable", self.problem or "the connector can't hold a stream")
+        if "live" not in self.manifest.capabilities:
+            raise CallError("failed", f"{self.manifest.id} can't hold a stream")
+        if not self.channel:
+            raise CallError("unavailable", NOT_RUNNING)
         return self.channel.listen(key, AUDIO_TIMEOUT)
 
 
@@ -243,9 +252,9 @@ class Supervisor:
         """Hold a share of the runner's memory. If all connectors used what they may, the kernel would otherwise end
         the largest one, whoever is to blame."""
         total = self.launcher.memory_mb if self.launcher else None
-        if total is not None and self.used_mb + memory_mb > total:
-            raise CallError("unavailable", f"needs {memory_mb} MB, but only {total - self.used_mb} of the runner's "
-                                           f"{total} MB are left; raise the runner's memory limit")
+        if total is not None and self.used_mb + memory_mb > (total := total - RESERVED_MB):
+            raise CallError("unavailable", f"needs {memory_mb} MB, but only {max(0, total - self.used_mb)} of the "
+                                           f"{total} MB for connectors are left; raise the runner's memory limit")
         self.used_mb += memory_mb
         try:
             yield

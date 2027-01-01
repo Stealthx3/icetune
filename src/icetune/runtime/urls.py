@@ -3,7 +3,9 @@
 it can know: the address a name resolves to, and every redirect."""
 import base64
 import ipaddress
+import json
 import re
+import unicodedata
 from urllib.parse import unquote, urlsplit
 
 from icetune.manifest import DEFAULT_PORTS, Manifest
@@ -83,11 +85,46 @@ def check(manifest: Manifest, url, settings: dict, secrets: list[str]) -> bool:
     return False
 
 
+def encoded(secret: str) -> set[str]:
+    """Other ways a secret may be written, except percent-encoding."""
+    raw = secret.encode()
+    return {raw.hex(), *(f(raw).decode().rstrip("=") for f in (base64.b64encode, base64.urlsafe_b64encode))}
+
+
 def holds(url, secret) -> bool:
     """Catches carelessness, not intent: a hostile connector can encode a secret in countless ways."""
     if len(secret) < 6:
         return False
-    raw = secret.encode()
-    forms = {secret, raw.hex(), *(f(raw).decode().rstrip("=") for f in (base64.b64encode, base64.urlsafe_b64encode))}
     texts = (url.lower(), unquote(url).lower())
-    return any(form.lower() in text for form in forms for text in texts)
+    return any(form.lower() in text for form in {secret, *encoded(secret)} for text in texts)
+
+
+class Redactor:
+    """Takes an instance's secrets out of a connector's text, and only then cuts it, so that no half is left."""
+
+    MOST = 65536  # characters looked at; less than wire.TEXT, so that a text cut by the SDK counts as cut here
+
+    def __init__(self, secrets: list[str]):
+        self.patterns, self.longest = [], 0
+        for secret in sorted(filter(None, secrets), key=len, reverse=True):
+            forms = {json.dumps(secret)[1:-1], repr(secret)[1:-1]} | (encoded(secret) if len(secret) >= 6 else set())
+            forms = [re.escape(form) for form in sorted(forms, key=len, reverse=True)]
+            self.patterns.append(re.compile("|".join(["".join(map(self._character, secret)), *forms]), re.IGNORECASE))
+            self.longest = max(self.longest, 5 * len(secret.encode()))
+
+    @staticmethod
+    def _character(c):
+        """It may stand there as it is or percent-encoded, once or twice."""
+        percent = "".join(f"%(?:25)?{byte:02x}" for byte in c.encode())
+        return f"(?:{re.escape(c)}|{percent}{'|[+]' if c == ' ' else ''})"
+
+    def __call__(self, text, most: int = 2000) -> str:
+        text, cut = str(text), False
+        if len(text) > self.MOST:
+            text, cut = text[: self.MOST], True
+        for pattern in self.patterns:
+            text = pattern.sub("[secret]", text)
+        if cut and self.longest:
+            text = text[: -self.longest]  # the end may hold the beginning of a secret
+        text = "".join(" " if unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") else c for c in text[: most * 4])
+        return " ".join(text.split())[:most]

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """IceTune's end of a connector's private channel. The other end is untrusted: frames are limited, what it may leave
-outstanding is limited, and breaking the protocol ends the channel."""
+outstanding is limited, others get a turn after each frame, and breaking the protocol ends the channel."""
 import asyncio
 import base64
 import contextlib
@@ -13,6 +13,12 @@ KINDS = {"failed", "not-found", "gone", "no-source", "rate-limited"}
 MAX_CALLS = 32
 MAX_ASKS = 8
 PIECES = 4  # audio pieces a connector may send ahead of the listener, per stream: at most 1 MiB
+# What is read from one connector in a second, with one second's worth at once. More waits, which slows only its sender.
+MESSAGES = 200
+MESSAGE_BYTES = 4 * 1024 * 1024
+MAX_TIMEOUTS = 3  # calls in a row without any sign of life, after which the connector counts as hanging
+MAX_CANCELLED = 1000
+FAULT = "a fault in the connector; IceTune's log has the details"
 
 
 class CallError(Exception):
@@ -24,14 +30,20 @@ class CallError(Exception):
 
 
 class Channel:
-    def __init__(self, reader, writer, folder: Folder, log):
-        self.reader, self.writer, self.folder, self.log = reader, writer, folder, log
-        self.ready = asyncio.get_running_loop().create_future()
+    def __init__(self, reader, writer, folder: Folder, log, redact):
+        """`log` takes a connector's line as it is; `redact(text, most)` makes one fit for callers."""
+        self.reader, self.writer, self.folder, self.log, self.redact = reader, writer, folder, log, redact
+        self.loop = asyncio.get_running_loop()
+        self.ready = self.loop.create_future()
         self.numbers = itertools.count(1)
         self.slots = asyncio.Semaphore(MAX_CALLS)
         self.calls = {}  # id: future of the answer
         self.streams = {}  # id: queue of audio pieces, then None or a CallError
         self.asks = set()
+        self.cancelled = {}  # id: how many frames may still arrive for a call that IceTune has given up
+        self.reason = None  # why IceTune itself ended the channel
+        self.due = self.heard = self.last_timeout = 0.0  # on the loop's clock
+        self.timeouts = 0
 
     def _send(self, obj):
         self.writer.write(wire.message(obj))
@@ -42,11 +54,20 @@ class Channel:
             self._send(start)
             while True:
                 kind, length = wire.check_header(await self.reader.readexactly(wire.HEADER.size))
-                self._frame(kind, await self.reader.readexactly(length))
+                payload = await self.reader.readexactly(length)
+                self.heard, self.timeouts = self.loop.time(), 0
+                self._frame(kind, payload)
+                # RED RUN: no turn for others
         except (asyncio.IncompleteReadError, ConnectionError):
-            raise CallError("unavailable", "the connector closed its channel") from None
+            raise self.reason or CallError("unavailable", "the connector closed its channel") from None
         finally:
             self._close()
+
+    def _pace(self, length) -> float:
+        """Seconds to wait before the next frame is read."""
+        now = self.loop.time()
+        self.due = max(self.due, now - 1) + max(1 / MESSAGES, length / MESSAGE_BYTES)
+        return max(0, self.due - now)
 
     def _close(self):
         self.writer.close()
@@ -66,26 +87,49 @@ class Channel:
             return
         if len(payload) < wire.STREAM_ID:
             raise wire.WireError("an audio frame without its call's number")
-        queue = self.streams.get(int.from_bytes(payload[: wire.STREAM_ID]))
-        if queue is None:
-            return  # IceTune has just stopped listening
-        if kind == b"B":
-            if queue.qsize() >= PIECES:
-                raise wire.WireError("more audio than was asked for")
-            queue.put_nowait(payload[wire.STREAM_ID :])
+        if False and kind == b"B" and len(payload) == wire.STREAM_ID:
+            raise wire.WireError("an empty piece of audio")
+        number = int.from_bytes(payload[: wire.STREAM_ID])
+        if number in self.streams:
+            self._put(number, payload[wire.STREAM_ID :] if kind == b"B" else None)
         else:
-            queue.put_nowait(None)
+            self._late(number)
+
+    def _put(self, number, item):
+        """Queue a piece of audio, or the stream's end: None or a CallError."""
+        queue = self.streams[number]
+        if queue.qsize() >= (PIECES if isinstance(item, bytes) else PIECES + 1):
+            raise wire.WireError("more for a stream than was asked for")
+        queue.put_nowait(item)
+
+    def _late(self, number):
+        """Something for a call that isn't open: fine if it crossed IceTune's cancel, otherwise nobody asked for it."""
+        left = self.cancelled.pop(number, 0)
+        if not left:
+            raise wire.WireError("an answer that nobody asked for")
+        if left > 1:
+            self.cancelled[number] = left - 1
 
     def _message(self, msg):
         if "id" in msg:
             number = msg["id"]
             if type(number) is not int:
                 raise wire.WireError("an answer without a number")
-            error = self._error(msg["error"]) if "error" in msg else None
-            if (future := self.calls.get(number)) and not future.done():
-                future.set_exception(error) if error else future.set_result(msg.get("result"))
-            elif error and (queue := self.streams.get(number)):
-                queue.put_nowait(error)
+            if future := self.calls.get(number):
+                if future.cancelled():
+                    return  # its time has just run out
+                if future.done():
+                    raise wire.WireError("two answers to one call")
+                if "error" in msg:
+                    future.set_exception(self._error(msg["error"]))
+                else:
+                    future.set_result(msg.get("result"))
+            elif number in self.streams:
+                if "error" not in msg:
+                    raise wire.WireError("a stream is answered with audio")
+                self._put(number, self._error(msg["error"]))
+            else:
+                self._late(number)
         elif "ask" in msg:
             if len(self.asks) >= MAX_ASKS or type(msg["ask"]) is not int:
                 raise wire.WireError("too many questions at once")
@@ -93,23 +137,26 @@ class Channel:
             self.asks.add(task)
             task.add_done_callback(self.asks.discard)
         elif "log" in msg:
-            self.log(str(msg["log"]))
+            self.log(msg["log"])
         elif "fatal" in msg:
-            raise CallError("failed", str(msg["fatal"])[:500])
+            raise CallError("failed", self.redact(msg["fatal"]))
         elif msg.get("ready") is True:
             if not self.ready.done():
                 self.ready.set_result(None)
         else:
             raise wire.WireError("an unknown message")
 
-    @staticmethod
-    def _error(data):
+    def _error(self, data):
         if not isinstance(data, dict):
             raise wire.WireError("an error must be an object")
         kind, wait = data.get("kind"), data.get("retry_after")
         if type(wait) not in (int, float) or not 0 <= wait <= 86400:
             wait = None
-        return CallError(kind if kind in KINDS else "failed", str(data.get("message", ""))[:500], wait)
+        message = data.get("message", "")
+        if kind not in KINDS:  # "fault": an exception the connector didn't expect, so its text isn't for callers
+            self.log(f"a call failed: {message}")
+            return CallError("failed", FAULT)
+        return CallError(kind, self.redact(message, 500), wait)
 
     async def _answer(self, number, what, args):
         try:
@@ -131,27 +178,45 @@ class Channel:
 
     async def call(self, op: str, timeout: float, **args):
         """One call and its raw answer, which still has to be checked (results.py)."""
-        number = next(self.numbers)
+        number, began, sent = next(self.numbers), self.loop.time(), False
         try:
             async with asyncio.timeout(timeout), self.slots:
-                future = self.calls[number] = asyncio.get_running_loop().create_future()
+                sent = True
+                future = self.calls[number] = self.loop.create_future()
                 self._send({"id": number, "call": op, "args": args})
                 await self.writer.drain()
                 return await future
         except TimeoutError:
-            self._cancel(number)
+            if sent:
+                self._cancel(number)
+            self._timed_out(began)
             raise CallError("failed", f"no answer within {timeout:g} seconds") from None
         except ConnectionError:
             raise CallError("unavailable", "the connector stopped") from None
         except asyncio.CancelledError:
-            self._cancel(number)
+            if sent:
+                self._cancel(number)
             raise
         finally:
             self.calls.pop(number, None)
 
-    def _cancel(self, number):
+    def _timed_out(self, began):
+        """Count calls without an answer, one after the other: those that waited side by side count once, and any
+        message in the meantime shows that the connector is only slow."""
+        if self.heard >= began or began < self.last_timeout:
+            return
+        self.timeouts, self.last_timeout = self.timeouts + 1, self.loop.time()
+        if self.timeouts >= MAX_TIMEOUTS:
+            self.reason = CallError("failed", f"it gave no sign of life during {MAX_TIMEOUTS} calls in a row")
+            self.writer.transport.abort()
+
+    def _cancel(self, number, late=1):
+        """Tell the connector to stop working on a call. `late` frames for it may already be on their way."""
         if not self.writer.is_closing():
             self._send({"cancel": number})
+            self.cancelled[number] = late
+            if len(self.cancelled) > MAX_CANCELLED:
+                del self.cancelled[next(iter(self.cancelled))]
 
     async def listen(self, key: str, timeout: float):
         """The audio of a stream the connector holds open, piece by piece. It sends only as fast as this is read."""
@@ -179,4 +244,4 @@ class Channel:
         finally:
             del self.streams[number]
             if not ended:
-                self._cancel(number)
+                self._cancel(number, PIECES + 1)

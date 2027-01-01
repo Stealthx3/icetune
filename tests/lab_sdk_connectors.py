@@ -110,7 +110,7 @@ class Odd(sdk.Connector):
         if key in ("errors", "ends", "nothing"):  # after one piece, without end
             number = next(iter(self.context._session.credits))
             yield b"first"
-            for _ in range(200):
+            for _ in range(1 if key == "nothing" else 200):
                 if key == "errors":
                     self.raw(id=number, error={})
                 else:

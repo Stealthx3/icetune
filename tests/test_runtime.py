@@ -102,6 +102,7 @@ def quick(monkeypatch):
     monkeypatch.setattr(supervisor, "CALL_TIMEOUT", 1)
     monkeypatch.setattr(supervisor, "START_TIMEOUT", 1)
     monkeypatch.setattr(supervisor, "AUDIO_TIMEOUT", 1)
+    monkeypatch.setattr(supervisor, "STOP_TIMEOUT", 0.5)
 
 
 @pytest.fixture
@@ -384,7 +385,7 @@ def test_a_connector_that_hangs_is_started_again(run):
         for _ in range(2):
             await failure(it.search("fine", [], 5))
         await until(lambda: it.problem)
-        assert "three calls in a row" in it.problem
+        assert "no sign of life during 3 calls in a row" in it.problem
         await until(lambda: it.starts == 2 and it.status == "ok")
         assert other.starts == 1
 

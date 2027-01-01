@@ -19,15 +19,28 @@ class ResultError(Exception):
 
 
 class Checker:
-    def __init__(self, manifest: Manifest, settings: dict, secrets: list[str]):
-        self.manifest, self.settings, self.secrets = manifest, settings, secrets
+    def __init__(self, manifest: Manifest, settings: dict, secrets: list[str], log=lambda _: None):
+        self.manifest, self.settings, self.secrets, self.log = manifest, settings, secrets, log
 
     def item(self, data) -> sdk.Item:
+        item, problem = self._item(data)
+        if problem:
+            self.log(f"left out an item's artwork: {problem}")
+        return item
+
+    def _item(self, data) -> tuple[sdk.Item, ResultError | None]:
+        """The item, and what was wrong with its artwork, which is then left out."""
         data = mapping(data, "item")
         kind = text(data, "kind", 20)
         if kind not in self.manifest.content:
-            raise ResultError(f"item: {kind!r} is not in the manifest's content")
-        return sdk.Item(
+            raise ResultError("item: its kind is not in the manifest's content")
+        art = problem = None
+        if data.get("art") is not None:
+            try:
+                art = self.location(data["art"])
+            except ResultError as err:
+                problem = err
+        item = sdk.Item(
             key=key(data.get("key")),
             kind=kind,
             title=text(data, "title", 500),
@@ -38,15 +51,30 @@ class Checker:
             browsable=flag(data, "browsable") and "browse" in self.manifest.capabilities,
             downloadable=flag(data, "downloadable") and "download" in self.manifest.capabilities,
             format=self.format(data["format"]) if data.get("format") is not None else None,
-            art=self.location(data["art"]) if data.get("art") is not None else None,
+            art=art,
         )
+        return item, problem
 
     def page(self, data, limit: int) -> sdk.Page:
         data = mapping(data, "page")
         items = data.get("items")
         if not isinstance(items, list) or len(items) > limit:
             raise ResultError(f"page: items must be a list of at most {limit}")
-        return sdk.Page([self.item(i) for i in items], key(data["next"], "next") if data.get("next") else None)
+        good, bad, artless = [], [], []
+        for data_of_one in items:  # a source's list often has a few odd ones, which shouldn't cost the others
+            try:
+                item, problem = self._item(data_of_one)
+            except ResultError as err:
+                bad.append(err)
+                continue
+            good.append(item)
+            if problem:
+                artless.append(problem)
+        if bad:
+            self.log(f"left out {len(bad)} of {len(items)} items; the first: {bad[0]}")
+        if artless:
+            self.log(f"left out the artwork of {len(artless)} items; the first: {artless[0]}")
+        return sdk.Page(good, key(data["next"], "next") if data.get("next") else None)
 
     def stream(self, data) -> sdk.Stream:
         data = mapping(data, "stream")
@@ -105,7 +133,8 @@ class Checker:
             album_artist=text(data, "album_artist", 500, None), track_number=whole(data, "track_number", 0, 10**5),
             disc_number=whole(data, "disc_number", 0, 10**4), year=whole(data, "year", 0, 9999),
             genres=texts(data, "genres"), isrc=text(data, "isrc", 20, None),
-            mbid={clean(k)[:40]: text(mbid, k, 40) for k in mbid}, license=text(data, "license", 300, None),
+            mbid={clean(k)[:40]: text({"mbid": v}, "mbid", 40) for k, v in mbid.items()},
+            license=text(data, "license", 300, None),
         )
 
 

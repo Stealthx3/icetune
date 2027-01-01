@@ -35,7 +35,7 @@ class Session:
         self.writer.write(wire.message(obj))
 
     def log(self, text):
-        self.send({"log": str(text)[:2000]})
+        self.send({"log": str(text)[:wire.TEXT]})
 
     async def ask(self, what, **args):
         number = next(self.numbers)
@@ -102,13 +102,14 @@ class Session:
                 raise NotImplementedError(op)
             reply = {"result": plain(await getattr(connector, op)(**args))}
         except sdk.ConnectorError as err:
-            reply = {"error": {"kind": err.kind, "message": str(err)[:500], "retry_after": err.retry_after}}
+            reply = {"error": {"kind": err.kind, "message": str(err)[:wire.TEXT], "retry_after": err.retry_after}}
         except Exception as err:
-            reply = {"error": {"kind": "failed", "message": f"{type(err).__name__}: {err}"[:500]}}
+            reply = {"error": {"kind": "fault", "message": f"{type(err).__name__}: {err}"[:wire.TEXT]}}
         try:
             self.send({"id": number, **reply})
         except (wire.WireError, TypeError, ValueError) as err:
-            self.send({"id": number, "error": {"kind": "failed", "message": f"the answer can't be sent: {err}"[:500]}})
+            message = f"the answer can't be sent: {err}"[:wire.TEXT]
+            self.send({"id": number, "error": {"kind": "failed", "message": message}})
         await self.writer.drain()
 
     async def listen(self, connector, number, key, pieces):
@@ -138,7 +139,7 @@ def run(connector_class, channel, start) -> None:
         try:
             await session.run(connector_class(sdk.Context(start["instance"], start["settings"], session)))
         except Exception as err:
-            session.send({"fatal": f"{type(err).__name__}: {err}"[:500]})
+            session.send({"fatal": f"{type(err).__name__}: {err}"[:wire.TEXT]})
             await writer.drain()
         finally:
             writer.close()
