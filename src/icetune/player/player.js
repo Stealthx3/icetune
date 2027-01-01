@@ -150,8 +150,8 @@ async function play(item) {
   } catch (error) {
     if (current !== item.id || error.name === "AbortError") return;
     if (error.status === 401) leave(error.message);
-    else failed(error.status || error.message.startsWith("IceTune") ? error.message
-      : `This browser can't play it: ${error.message}`);
+    else if (error.status || error.message.startsWith("IceTune")) failed(error.message);
+    else if (!silent()) failed(`This browser can't play it: ${error.message}`);
   }
 }
 
@@ -160,8 +160,18 @@ function failed(text) {
   $("now").textContent = text;
 }
 
+// Firefox stops with this error where there is nothing to play sound on. Chrome plays on without a sound.
+function silent() {
+  const nowhere = /mediasink/i.test($("audio").error?.message || "");
+  if (nowhere) {
+    failed("This browser has no sound device to play on. Connect speakers or headphones, or check the computer's "
+      + "sound settings, then press Play again.");
+  }
+  return nowhere;
+}
+
 $("audio").onerror = () => {
-  if ($("audio").getAttribute("src")) failed(`Playing failed: ${$("audio").error?.message || "no reason given"}`);
+  if ($("audio").getAttribute("src") && !silent()) failed(`Playing failed: ${$("audio").error?.message || "no reason given"}`);
 };
 
 // Images need the token, which an <img> can't send.

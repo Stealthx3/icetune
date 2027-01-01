@@ -29,9 +29,9 @@ WRONG_CODES, WINDOW = 10, 60  # wrong codes in so many seconds, from everybody t
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                                "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-    "Referrer-Policy": "no-referrer", "Cross-Origin-Opener-Policy": "same-origin",
-    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin",
 }
+HTTPS_HEADERS = {"Cross-Origin-Opener-Policy": "same-origin"}  # over HTTP browsers ignore it, and say so
 clock = time.monotonic
 KEY = "X-IceTune-Key"
 SECURE = web.RequestKey("secure", bool)  # whether the browser used HTTPS
@@ -106,13 +106,13 @@ class Panel:
         """Nothing behind this is reached through a foreign name or from a foreign web page."""
         try:
             scheme, host = self.reach.origin(request)
+            request[SECURE] = scheme == "https"
             if not self.reach.answers_to(host):
                 raise Refused(421, "The panel doesn't answer to this address. If it is yours, add its host name to "
                                    "ICETUNE_ADMIN_NAMES (docs/ADMIN.md).")
             if request.method not in ("GET", "HEAD") and request.headers.getall("Origin", []) != [f"{scheme}://{host}"]:
                 raise Refused(403, "This request didn't come from the panel's own page. Behind a reverse proxy, check "
                                    "ICETUNE_ADMIN_PROXY and the headers it sends (docs/ADMIN.md).")
-            request[SECURE] = scheme == "https"
             response = await handler(request)
         except Refused as err:
             response = web.json_response(err.answer, status=err.status)
@@ -126,7 +126,7 @@ class Panel:
             route = request.match_info.route.resource
             logger.exception("a fault at %s %s", request.method, route and route.canonical)
             response = web.json_response({"error": "A fault in IceTune; see its log."}, status=500)
-        response.headers.update(HEADERS)
+        response.headers.update(HEADERS | (HTTPS_HEADERS if request.get(SECURE) else {}))
         return add_headers(response)
 
     @staticmethod

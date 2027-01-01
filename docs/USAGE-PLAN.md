@@ -49,6 +49,8 @@ Candidates to watch: an F1 exit-check script that starts the image and drives th
 - 2026-12-31 — created; repository and spike at medium effort.
 
 ## Handoff
-Merged: the manifest, the connector runner and runtime with the fixture provider, and the client API (contract and
-server), the container image and the admin panel (`docs/ADMIN.md`). The test player (`/player`) is in review. Next: F1's
-exit check. The coordinating session gives the word for F2.
+F1 is done except test builds and the registry, which are the owner's: manifest, connector runner and runtime, fixture
+provider, client API, image, admin panel (`docs/ADMIN.md`) and test player (`/player`). Its exit check is accepted
+(`docs/EXIT-CHECKS.md`). Next is F2, each as its own pull request: the item schema; the egress gateway (a short design to
+the coordinating session first); asking again for secrets when an address changes; databases off the event loop, request
+limits and reused ids; playlists and the stream endpoint; radio tuner, library manifest and change feed.

@@ -28,8 +28,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] CI that builds the image; test builds to the IceSuite test repository, release images to GitHub Container
       Registry (needs the GitHub repository). The release step itself refuses an image whose notice says `unknown`, and
       takes files only from a `release-files` run started by hand on the release commit (rules from `docs/IMAGE.md`)
-- [ ] Exit check: the container starts from its image, and the test player connects with its token and lists fixture
-      items
+- [x] Exit check: the container starts from its image, and the test player connects with its token and lists fixture
+      items (1 Jan, `docs/EXIT-CHECKS.md`)
 
 ## F2 Library and playback
 - [ ] Canonical item schema (ISRC and MBID clusters, per-connector mappings). It adds artist, album and track number as
