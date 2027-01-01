@@ -12,16 +12,14 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 
 ## F1 Skeleton and contract
 - [x] Spike: built-in code connectors run in the connector runner (31 Dec, `spike/connector-runner/README.md`)
-<<<<<<< HEAD
 - [x] Connector launcher and its isolation test: a user id per connector, no network, only the gateway in reach, and
       a positive control for every refusal (`docs/RUNNER.md`, `tests/isolation`)
-- [ ] IceTune Docker image: Python, read-only root filesystem
-=======
-- [ ] Runner isolation test: the runner reaches only the gateway (by name and by address, the Docker host included),
-      and one connector can't read another's settings, secrets or memory
 - [ ] IceTune Docker image: Python, read-only root filesystem; a third-party notice, with the licence text of the
-      Public Suffix List package (MPL-2.0) and where its source is
->>>>>>> origin/feature/manifest-loader
+      Public Suffix List package (MPL-2.0) and where its source is. Each release raises that package
+=======
+- [ ] IceTune Docker image: Python, read-only root filesystem; a third-party notice, with the licence text of the
+      Public Suffix List package (MPL-2.0) and where its source is. Each release raises that package
+>>>>>>> feature/manifest-loader
 - [ ] Client API, OpenAPI, versioned in the URL (`/api/v1`): search, resolve, import, metadata, segments, downloads and
       recordings; the source format on every stream
 - [ ] A token per client
