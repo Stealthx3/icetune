@@ -198,3 +198,7 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
 - **2027-01-01** · decision · coordinating session (owner may veto) · Before a file's tables change, IceTune keeps a copy of it
   beside it, such as `register.db.version-2`. Without room for that it changes nothing and says so — _why:_ an older IceTune
   can't read the new tables, and the register can't be derived again
+- **2027-01-01** · decision · session (owner may veto) · SQLite's temporary files go into the data folder, and the health check
+  gives a start 10 minutes — _why:_ with 1,000,000 entries the change to tables version 3 never succeeded in the 16 MB of
+  `/tmp`, and it takes one to three minutes. The price: a start that fails for good shows as "unhealthy" only after 10 minutes,
+  but the log says why at once

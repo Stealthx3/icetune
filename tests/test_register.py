@@ -336,6 +336,36 @@ def test_without_a_copy_nothing_is_changed(tmp_path, monkeypatch, why):
     assert version(tmp_path / "register.db")[0] == 3
 
 
+def test_a_failed_change_keeps_its_copy_for_the_next_try(tmp_path, monkeypatch, caplog):
+    """A large register would otherwise be copied again every ten seconds. And the log says what goes on."""
+    caplog.set_level("INFO")
+    monkeypatch.setattr(store, "EVERY", 0.05)
+    version_2(tmp_path)
+    run = store.run
+
+    def full(db, script):
+        time.sleep(0.2)
+        raise sqlite3.OperationalError("database or disk is full")
+
+    copy = tmp_path / "register.db.version-2"
+    monkeypatch.setattr(store, "run", full)
+    with pytest.raises(DataError, match="full"):
+        Register(tmp_path)
+    assert "register.db changes for this version" in caplog.text and "register.db: adding columns" in caplog.text
+    first = copy.stat()
+    with pytest.raises(DataError, match="full"):
+        Register(tmp_path)
+    assert (copy.stat().st_ino, copy.stat().st_mtime_ns) == (first.st_ino, first.st_mtime_ns)
+    monkeypatch.setattr(store, "run", run)
+    db = sqlite3.connect(tmp_path / "register.db", autocommit=True)
+    db.execute("DELETE FROM items WHERE instance = 'removed'")  # an older IceTune ran meanwhile
+    db.close()
+    register = Register(tmp_path)
+    assert copy.stat().st_ino != first.st_ino and register.counts == {"files": 1}
+    assert "register.db is ready" in caplog.text
+    register.close()
+
+
 def test_a_new_file_needs_no_copy(tmp_path):
     Config(tmp_path).close()
     Register(tmp_path).close()

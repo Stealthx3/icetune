@@ -118,6 +118,10 @@ Until step 3 is done, signing in is refused, because the browser says `https` an
   that nobody can find it out by trying. The log counts such tries.
 - **Secret settings** lie in `config.db` on the data
   volume, readable by IceTune's user; the vault comes later. **Backups of `data` contain them,** so keep those safe.
+- **After an update, the first start can take minutes** if IceTune's tables have changed. The log says every 5 seconds how far
+  it is, and Docker shows "starting" for up to 10 minutes. Let it finish: if it is ended half-way, nothing is lost, but it begins
+  again. Measured with 1,000,000 entries (650 MB): one minute, or three on a disk with 40 MB/s. The data folder needs three times
+  the register's size free; if that is missing, IceTune says so and changes nothing.
 - **Before an update changes a database,** IceTune keeps a copy beside it, such as `config.db.version-2`. To go back to the
   older IceTune, stop it, put the copies in the place of the files, and delete the ones ending in `-wal` and `-shm`. **A copy holds the secrets of its time,** so delete it
   once the new version has proved itself.

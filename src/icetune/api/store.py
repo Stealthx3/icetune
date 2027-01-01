@@ -83,21 +83,23 @@ def _connect(path: Path, schema: str, upgrades: dict) -> sqlite3.Connection:
         if version == VERSION:
             run(db, schema)
             return db
-        if version:
-            db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-        with at_once(db), Progress(db, path) as progress:
-            version, = db.execute("PRAGMA user_version").fetchone()  # the terminal's commands may have been first
-            if 0 < version < VERSION:
-                progress.at("making a copy")
-                copy(path, version, progress)
-            for old in range(version, VERSION) if version else ():
-                change = upgrades.get(old, "")
-                change(db, progress) if callable(change) else run(db, change)
+        with Progress(path) as progress:
             if version:
-                progress.at("making its indexes")
-            run(db, schema)
-            db.execute(f"PRAGMA user_version = {VERSION}")
-        db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()  # the change may have left it as large as the file
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            with at_once(db):
+                version, = db.execute("PRAGMA user_version").fetchone()  # the terminal's commands may have been first
+                if 0 < version < VERSION:
+                    progress.at("making a copy")
+                    copy(path, version, progress)
+                    for old in range(version, VERSION):
+                        change = upgrades.get(old, "")
+                        change(db, progress) if callable(change) else run(db, change)
+                    progress.at("making its indexes")
+                run(db, schema)
+                db.execute(f"PRAGMA user_version = {VERSION}")
+                if progress.step:
+                    progress.at("writing it to the disk")
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()  # the change may have made it as large as the file
     except BaseException:
         db.close()
         raise
@@ -108,31 +110,31 @@ class Progress:
     """Says in the log how far a change of the tables is. With many entries it takes minutes, and somebody who sees
     nothing would end IceTune half-way."""
 
-    def __init__(self, db: sqlite3.Connection, path: Path):
-        self.db, self.name, self.step = db, path.name, None
+    def __init__(self, path: Path):
+        self.name, self.step, self.part = path.name, None, ""
+        self.over = threading.Event()
 
     def __enter__(self):
-        self.began = self.said = clock()
-        self.db.set_progress_handler(self.still, 1_000_000)  # also during one long statement
+        self.began = clock()
         return self
 
     def __exit__(self, kind, *_):
-        self.db.set_progress_handler(None, 0)
+        self.over.set()
         if self.step and not kind:
             logger.info("%s is ready, after %.0f seconds", self.name, clock() - self.began)
 
     def at(self, step: str):
         if not self.step:
             logger.info("%s changes for this version of IceTune. Please let it finish", self.name)
+            threading.Thread(target=self.tell, name="progress", daemon=True).start()
         self.step, self.part = step, ""
 
     def done(self, done: int, total: int):
         self.part = f", {100 * done // max(total, 1)} %"
-        self.still()
 
-    def still(self):
-        if self.step and clock() - self.said >= EVERY:
-            self.said = clock()
+    def tell(self):
+        """On a thread of its own, because one statement can take long."""
+        while not self.over.wait(EVERY):
             logger.info("%s: %s%s", self.name, self.step, self.part)
 
 

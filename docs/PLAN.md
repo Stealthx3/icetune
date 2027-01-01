@@ -66,6 +66,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [x] An instance id that is used again for another connector must not make old item ids point to that one
 - [ ] An audio file that hangs on the extensions volume mustn't hold up IceTune's end until Docker kills it (review of
       icetune#25; harmless for now, since it only reads)
+- [ ] When a connector's channel closes while it answers, the SDK prints "Task exception was never retrieved"
+      (`ConnectionResetError`). Harmless, but connector authors would look for a fault of their own (review of icetune#26)
 - [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media
       player; a failing source falls back to the next
 
