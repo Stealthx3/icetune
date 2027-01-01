@@ -35,8 +35,8 @@ clock = time.monotonic
 KEY = "X-IceTune-Key"
 FULL = ("IceTune's register is full of entries that apps have opened, so connectors can add no new ones. What is "
         "there goes on working.")
-USED = ("“{}” was used before with this connector. With the same id, what apps saved from it works again. That is right "
-        "for the same source. For another one, such as another server, take a new id.")
+USED = ("“{}” was used before with this connector. With the same id, what apps saved from it works again. That is "
+        "right for the same source. For another one, such as another server, take a new id.")
 FINISH = 2  # seconds for changes that are under way when IceTune ends
 SECURE = web.RequestKey("secure", bool)  # whether the browser used HTTPS
 
