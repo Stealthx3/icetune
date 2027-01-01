@@ -168,8 +168,8 @@ def test_odd_bytes_are_just_wrong(panel, caplog):
         for name in (b"icetune_admin", b"__Host-icetune_admin"):
             for value in (b"\xff\xfe", b"\xed\xa0\x80", "\u212a".encode(), b'"\\377"', b""):
                 reader, writer = await asyncio.open_connection(it.http.host, it.http.port)
-                writer.write(b"GET /api/state HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-IceTune-Key: " + value
-                             + b"\r\nCookie: " + name + b"=" + value + b"\r\n\r\n")
+                writer.write(b"GET /api/state HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+                             b"X-IceTune-Key: " + value + b"\r\nCookie: " + name + b"=" + value + b"\r\n\r\n")
                 assert (await reader.read()).split()[1] in (b"401", b"400"), value
                 writer.close()
         assert not [r for r in caplog.records if r.levelname in ("ERROR", "CRITICAL")]

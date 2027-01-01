@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Collects the source packages that go beside a release of the image: all of Debian's, whatever their licence, and
-those of Python packages under a copyleft licence. Publishes nothing.
+those of Python packages and Rust crates under a copyleft licence. Publishes nothing.
 
   sources.py FOLDER LIST...     LIST is an image's /usr/share/licenses/icetune/SOURCES.txt, one for each architecture
 
@@ -62,6 +62,17 @@ def pypi(name: str, version: str) -> dict[str, bytes]:
     return files or sys.exit(f"{name} {version}: no source package")
 
 
+def crates(name: str, version: str) -> dict[str, bytes]:
+    low = name.lower()
+    folder = {1: "1", 2: "2", 3: f"3/{low[:1]}"}.get(len(low), f"{low[:2]}/{low[2:4]}")
+    lines = map(json.loads, get(f"https://index.crates.io/{folder}/{quote(low)}").splitlines())
+    sha256 = next((line["cksum"] for line in lines if line["vers"] == version), None)
+    if not sha256:
+        sys.exit(f"{name} {version}: crates.io doesn't have it")
+    file = f"{name}-{version}.crate"
+    return {file: checked(f"https://static.crates.io/crates/{quote(name)}/{quote(file)}", "sha256", sha256)}
+
+
 def main():
     folder, lists = Path(sys.argv[1]), sys.argv[2:]
     wanted = sorted({line for path in lists for line in Path(path).read_text().splitlines()})
@@ -70,7 +81,7 @@ def main():
     size = 0
     for line in wanted:
         archive, name, version = line.split(" ")
-        for file, data in {"debian": debian, "pypi": pypi}[archive](name, version).items():
+        for file, data in {"debian": debian, "pypi": pypi, "crates": crates}[archive](name, version).items():
             place = folder / archive / file
             place.parent.mkdir(parents=True, exist_ok=True)
             place.write_bytes(data)

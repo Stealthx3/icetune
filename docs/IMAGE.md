@@ -56,14 +56,16 @@ Docker socket, no device and no folder of the host's.
 Docker gives these three to every ordinary container, along with eleven more that the runner drops. Connectors have
 none. The ways without them are in [RUNNER.md](RUNNER.md#alternatives).
 
-**If the host doesn't allow this, no connector runs.** The runner checks its container before it does anything: user,
-rights, `no-new-privileges`, system-call filter, read-only root, no network, scratch folder, no other writable
-place. If one is wrong, it ends and names it in its log (`wrong setting: ...`). `/health` then says `failed` with 503,
-and lists answer 502. There is no switch to run connectors without protection.
+**If the host doesn't allow this, no connector runs.** The runner checks its container before it changes anything: not
+the host's processes or shared memory (`pid: host`, `ipc: host`), user, rights, `no-new-privileges`, system-call filter,
+read-only root, no network, scratch folder, no other writable place. If one is wrong, it ends and names it in its log
+(`wrong setting: ...`). `/health` then says `failed` with 503, and lists answer 502. There is no switch to run
+connectors without protection.
 
 **What isn't checked,** so leave it as `compose.yaml` has it:
 
-- **Process and IPC namespaces.** With `pid: host` or `ipc: host`, connectors see more of the host.
+- **Namespaces shared with another container,** such as `pid: "container:..."` or `ipc: "container:..."`. Connectors then
+  see that container's processes, or the runner closes its shared memory to other users.
 - **Further volumes that are read-only.** The runner refuses any other writable place, but connectors can read what you
   mount.
 - **The number of processes** (`pids_limit`). Each connector still has its own limit of 32 threads.
@@ -94,8 +96,9 @@ that a package compiled in without saying so. The notice and the image's labels 
 ## Sources for a release
 
 Each released image gets the source packages of what is in it as files beside the release, not only as links. The
-workflow `release-files` collects them, for both architectures, with IceTune's own source and checksums. It publishes
-nothing: the result is an artifact of its run, kept for three days.
+workflow `release-files` collects them, for both architectures, with IceTune's own source, the commit and checksums. It
+publishes nothing: the result is an artifact of its run, kept for three days. Python packages and Rust crates are
+included if their licence is copyleft or isn't named.
 
 **For the owner to decide before the first release:**
 
@@ -111,10 +114,13 @@ nothing: the result is an artifact of its run, kept for three days.
 2. Raise `publicsuffixlist` and the other packages (`requirements.txt`).
 3. Add the licence texts the build then asks for (`licenses/README.md`).
 4. Raise the version in the `Dockerfile` and in `src/icetune/__init__.py`; the build fails if they differ.
-5. Build with `ICETUNE_COMMIT` set to the commit, and run `release-files` for the same commit.
+5. Build with `ICETUNE_COMMIT` set to the release commit. Never publish an image whose notice says `unknown`.
+6. Start `release-files` by hand on the same commit, and take only its artifact `release-files-COMMIT`. `COMMIT` and the
+   image's notice must name the same one. `trial-files` comes from a pull request and is never for a release.
 
 ## Test
 
 `tests/image/run.sh` builds the image, starts `compose.yaml`, lists, resolves and plays the fixture provider through the
-real runner, uses the admin panel in Chrome (on x86_64, with pictures kept as the artifact `panel`), compares the notice with the packages, stops and starts the runner, opens its container in eight ways that it
-has to refuse, and starts everything again from its volumes. CI runs it on both architectures; nothing is pushed.
+real runner, and uses the admin panel in Chrome (on x86_64, with pictures kept as the artifact `panel`). It compares the
+notice with the packages, stops and starts the runner, opens its container in eleven ways that it has to refuse, and
+starts everything again from its volumes. CI runs it on both architectures; nothing is pushed.
