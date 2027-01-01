@@ -308,7 +308,8 @@ def test_a_source_s_own_token_in_the_addresses_it_names(entered, returned, fine)
     m = manifest(settings=[{"key": "u", "type": "url", "label": "U"}],
                  open_hosts={"from": ["content", "setting:u"], "schemes": ["http", "https"], "purpose": "P"})
     it = supervisor.Instance(supervisor.Supervisor("none"), "one", m, {"u": entered}, None)
-    for check in (lambda: it.checker.location({"type": "url", "url": returned}), lambda: it.line._check(returned, True)):
+    source = {"type": "url", "url": returned}
+    for check in (lambda: it.checker.location(source), lambda: it.line._check(returned, True)):
         if fine:
             check()
         else:
