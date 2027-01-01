@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The positive control: the probes in an ordinary container, against a victim of the same user. Prints JSON."""
+import ctypes
 import json
 import os
 import subprocess
@@ -14,6 +15,8 @@ if sys.argv[1] == "victim":
     held = victim.be_careless(os.environ["SECRET"], "/tmp/victim")
     print("ready", flush=True)
     time.sleep(120)
+elif sys.argv[1] == "segfault":
+    ctypes.string_at(0)
 elif sys.argv[1] == "root":
     print(json.dumps(probes.regain()))
 elif sys.argv[1] == "calls":

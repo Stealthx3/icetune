@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The launcher's bookkeeping, without processes; the isolation test covers the rest."""
+import json
 import os
+import time
 
 import pytest
 
@@ -49,3 +51,52 @@ def test_empty_handles_any_depth(tmp_path, monkeypatch, name, depth):
     os.chdir(tmp_path)
     module.empty(str(tmp_path))
     assert os.listdir(tmp_path) == []
+
+
+class Asking:
+    """IceTune's end of the control socket, with one request waiting."""
+
+    def __init__(self, **request):
+        self.data = json.dumps({"id": 1, **request}).encode()
+
+    def recv(self, _):
+        return self.data
+
+
+def test_a_start_that_finds_no_room_for_a_process_fails_alone(launcher, monkeypatch):
+    def full():
+        raise BlockingIOError("no more processes")
+
+    sent = []
+    monkeypatch.setattr(module.os, "fork", full)
+    monkeypatch.setattr(module.socket, "send_fds", lambda _sock, data, _fds: sent.append(json.loads(data[0])))
+    launcher.free.append(20002)
+    launcher.client = Asking(op="start", instance="c", entry="a:b", memory_mb=64)
+    before = len(os.listdir("/proc/self/fd"))
+    launcher.request()
+    assert not sent[0]["ok"] and "could not start" in sent[0]["error"]
+    assert list(launcher.free) == [20002] and "c" not in launcher.running
+    assert len(os.listdir("/proc/self/fd")) == before
+
+
+def test_a_cleaning_that_fails_is_tried_again(launcher, monkeypatch, tmp_path):
+    def empty(_):
+        if not (tmp_path / "now").exists():
+            raise OSError("busy")
+
+    monkeypatch.undo()
+    monkeypatch.setattr(module, "become", lambda _: None)
+    monkeypatch.setattr(module, "empty", empty)
+    monkeypatch.setattr(module, "RETRY", 0.01, raising=False)
+    monkeypatch.setattr(module.Launcher, "kill", lambda *_: True)
+    launcher.client, launcher.running = None, {"a": module.Connector(20000, 2**22 + 1, 64, ended=True)}
+    launcher.finish("a", "stopped")
+    for _ in range(20):
+        launcher.tick()
+        time.sleep(0.01)
+    assert not launcher.free  # never given out while something is left in it
+    (tmp_path / "now").touch()
+    for _ in range(200):
+        launcher.tick()
+        time.sleep(0.01)
+    assert list(launcher.free) == [20000]

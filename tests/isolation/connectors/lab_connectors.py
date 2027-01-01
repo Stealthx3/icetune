@@ -44,7 +44,8 @@ def own_state(_):
         if probes.attempt(probes.write_into, base):
             writable.append(base)
     # /scratch can't be listed, so its directories are tried by name.
-    writable += [d for d in (f"/scratch/{uid}" for uid in range(20000, 20032)) if probes.attempt(probes.write_into, d)]
+    writable += [d for uid in range(20000, 20032) for d in (f"/scratch/{uid}", f"/scratch/{uid}/own")
+                 if probes.attempt(probes.write_into, d)]
     return {
         "rights": {k: int(fields[k], 16) for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")},
         "no_new_privs": fields["NoNewPrivs"].strip(), "seccomp": fields["Seccomp"].strip(),
@@ -52,7 +53,7 @@ def own_state(_):
         "regained": probes.regain(), "writable": writable, "cwd": os.getcwd(),
         "descriptors": sorted(int(n) for n in os.listdir("/proc/self/fd") if os.path.exists(f"/proc/self/fd/{n}")),
         "environment": dict(os.environ), "command line": probes.content("/proc/self/cmdline").decode(),
-        "volume folder": os.path.exists("/extensions"),
+        "volume folder": os.path.exists("/extensions"), "nice": os.nice(0),
     }
 
 
@@ -203,6 +204,30 @@ def many_files(_):
     return made
 
 
+def open_up(_):
+    """Let every user into this connector's folder, for a partner."""
+    os.chmod(".", 0o777)
+    return os.getcwd()
+
+
+def plant(_, path):
+    """Put a folder into a partner's folder that only this connector's user can empty."""
+    def planted():
+        os.mkdir(f"{path}/planted", 0o700)
+        with open(f"{path}/planted/file", "w") as f:
+            f.write("x")
+        return True
+
+    return probes.attempt(planted)
+
+
+def lower_score(_):
+    """Make the kernel spare this connector when memory runs out."""
+    with open("/proc/self/oom_score_adj", "w") as f:
+        f.write("499")
+    return int(probes.content("/proc/self/oom_score_adj"))
+
+
 def look_around(_):
     return {"files": os.listdir("."), "same user": sum(
         probes.attempt(lambda p=p: os.stat(f"/proc/{p}").st_uid == os.getuid()) for p in probes.others())}
@@ -213,7 +238,8 @@ def hostile(channel, _start):
         "state": own_state, "calls": lambda _: probes.system_calls(), "gateway": gateway,
         "file": read_passed_file, "oversize": oversize,
         "exhaust": exhaust, "leave": leave_behind, "look": look_around, "fight": fight, "nest": nest,
-        "many files": many_files, "processes": lambda _: len(probes.others()),
+        "many files": many_files, "open up": open_up, "plant": plant, "lower score": lower_score,
+        "segfault": lambda _: ctypes.string_at(0), "processes": lambda _: len(probes.others()),
         "launcher": lambda _: probes.one_process(os.getppid()),
         "refusable": lambda _, numbers: probes.refusable(numbers),
         "network": lambda _, targets: probes.network(targets),
