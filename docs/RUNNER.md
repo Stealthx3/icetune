@@ -65,6 +65,7 @@ address.
   one whose resident memory goes over. It looks four times a second, so a hostile one can reach its limit plus 256 MB
   for a moment. What sockets, pipes and scratch files hold counts towards the container only. Pipes keep their normal
   size of 64 KiB, so 64 open files hold about 2 MiB in pipes, or a few MiB in socket buffers.
+  `vmsplice` is refused, because it could keep more in use through a pipe than the pipe seems to hold.
 - **When the whole container runs out of memory, the kernel chooses.** It takes a connector before the launcher, and
   among connectors the one that holds the most, which can be an honest one. A connector can't get itself spared: the
   launcher ends one that lowers its own score, within the same quarter of a second.

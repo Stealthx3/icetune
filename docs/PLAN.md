@@ -36,7 +36,9 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Radio tuner: M3U and XMLTV radio lists in, one shared upstream connection per station, one M3U playlist out with
       a built-in XMLTV guide
 - [ ] Egress gateway, first part: declared and open hosts, address checks with pinning, and every redirect checked
-      again (the playlists connector needs them; ruling of 31 Dec)
+      again (the playlists connector needs them; ruling of 31 Dec). Each declared port belongs to its own scheme:
+      without `ports`, https goes to 443 only and http to 80 only. For a host with both schemes and its own `ports`, the
+      contract has to say first which port is whose
 - [ ] Admin M3U, PLS and XSPF playlists as the first real source
 - [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media
       player; a failing source falls back to the next
@@ -63,6 +65,7 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Wanted list with purchase links
 - [ ] Health and quota status
 - [ ] Full admin panel: users, Connectors page with settings forms generated from each manifest, health, match review
+- [ ] Review screen and Connectors page show a connector's id next to its name: names may look alike, ids are unique
 - [ ] Exit check: a download job relays a tagged file, resumes after an interruption where the source allows, leaves
       nothing on IceTune's disk, converts FLAC to Opus with tags intact, reserves the source's cap when it is made,
       counts from the first audio byte sent and releases it only if none was; a test ad segment is returned with its item; a second user sees only the

@@ -80,6 +80,7 @@ version it declares:
 **Settings:** each entry has `key`, `type` and `label`, plus optional `help`, `required`, `default`, `choices`,
 `minimum` and `maximum`. The types are `string`, `secret`, `integer`, `boolean`, `choice`, `url` and `path`.
 - A default must have its setting's type.
+- An `integer` setting's value, `default`, `minimum` and `maximum` lie between -10^12 and 10^12.
 - A `secret` value goes to the vault, is never shown again, has no default, and is handed only to this connector's
   process.
 - A `path` value is relative to the connector's part of the extensions volume. Absolute paths and `..` are refused.
@@ -177,9 +178,11 @@ This is part of the contract, so connector authors and reviewers can rely on it:
 
 ## Limits and caps
 
+Every number here is at most 10^12.
+
 - `requests`: token buckets (`requests` per `per_seconds`, optional `burst`), for one declared host or for all of
   them.
-- `caps`: a list of `{what, amount, period}`, with an `amount` of at most 10^12:
+- `caps`: a list of `{what, amount, period}`:
   - `what` is `streams`, `downloads`, `requests` or `units`;
   - `period` is `hour`, `day`, `week` or `month`;
   - `rolling` is optional: a sliding window, rather than a reset at the start of each period in UTC;
