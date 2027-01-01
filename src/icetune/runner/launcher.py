@@ -397,6 +397,8 @@ class Launcher:
     def tick(self):
         self.reap()
         for instance, connector in list(self.running.items()):
+            if instance not in self.running:
+                continue  # IceTune went away while an earlier one was being ended
             used = None if connector.ended else usage(connector.pid)
             if used is None:
                 self.finish(instance, "exited")
