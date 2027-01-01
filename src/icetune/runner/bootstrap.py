@@ -8,7 +8,8 @@ standard library and before the image's other packages, so a connector's pinned 
 directory is ever added.
 
 Descriptor 3 is the private channel to IceTune. Settings and secrets arrive in its first message, never in the
-command line or the environment. What the attribute is called with is provisional until the connector SDK exists.
+command line or the environment. The attribute is a subclass of icetune.sdk.Connector; a plain function, as the
+isolation test uses, gets the channel and the start message as they are.
 """
 import importlib
 import os
@@ -27,7 +28,13 @@ def main() -> int:
     start = wire.recv_message(channel)
     try:
         module, attribute = entry.split(":")
-        getattr(importlib.import_module(module), attribute)(channel, start)
+        target = getattr(importlib.import_module(module), attribute)
+        if isinstance(target, type):
+            from icetune.sdk import serve
+
+            serve.run(target, channel, start)
+        else:
+            target(channel, start)
     except EOFError:
         return 0  # IceTune closed the channel
     except Exception as err:

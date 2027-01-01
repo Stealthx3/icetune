@@ -1,0 +1,265 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Runs connector instances: starts each through the runner, checks what it answers, and starts it again with a growing
+delay when it ends. No connector can take IceTune or another instance down with it."""
+import asyncio
+import contextlib
+import logging
+import random
+import time
+from pathlib import Path
+
+from icetune import manifest as manifests
+from icetune.manifest import Manifest
+from icetune.runner import wire
+from icetune.runner.client import AsyncLauncher, LauncherError
+from icetune.runner.launcher import CONTROL
+from icetune.runtime import results, settings
+from icetune.runtime.channel import CallError, Channel
+from icetune.runtime.files import Folder
+
+logger = logging.getLogger("icetune.connectors")
+
+BUILT_IN = Path(__file__).resolve().parents[1] / "connectors"
+START_TIMEOUT = 30
+CALL_TIMEOUT = 20
+AUDIO_TIMEOUT = 30
+MAX_DELAY = 300
+HEALTHY_AFTER = 120  # seconds of running after which an end counts as the first again
+LOG_LINES = 60  # a minute, per instance
+
+
+def built_in() -> dict[str, Manifest]:
+    """The connectors that come with IceTune, found without importing their code. Custom ones arrive with the 0.4 beta
+    and are found by their packages' entry points."""
+    found = [manifests.load(p.read_bytes(), built_in=True) for p in sorted(BUILT_IN.glob("*/connector.yaml"))]
+    return {m.id: m for m in found}
+
+
+def delay(attempt: int) -> float:
+    """Seconds to wait before start number `attempt` (from 1) after a failure: 1, 2, 4 and so on, up to MAX_DELAY,
+    less up to a quarter so that instances that failed together don't start together."""
+    return min(MAX_DELAY, 2 ** min(attempt - 1, 20)) * random.uniform(0.75, 1)
+
+
+class Instance:
+    """One connector instance. `status` is starting, ok, failed or stopped; `problem` says why it isn't ok."""
+
+    def __init__(self, supervisor, name: str, manifest: Manifest, values: dict, package: str | None):
+        self.supervisor, self.name, self.manifest, self.package = supervisor, name, manifest, package
+        self.settings = settings.resolve(manifest, values)
+        self.secrets = settings.secrets(manifest, self.settings)
+        self.folder = Folder(supervisor.extensions / manifest.id)
+        self.checker = results.Checker(manifest, self.settings, self.secrets)
+        self.channel = None
+        self.status, self.problem, self.starts = "starting", None, 0
+        self.lines = line_limit()
+        self.task = None
+
+    # Running
+
+    async def run(self):
+        attempt = 0
+        while True:
+            launcher = await self.supervisor.connected()
+            self.status = "starting"
+            began = time.monotonic()
+            try:
+                await self._session(launcher)
+            except (CallError, LauncherError, wire.WireError, OSError) as err:
+                self.problem = self.redact(str(err))
+            except Exception:
+                logger.exception("%s: unexpected", self.name)
+                self.problem = "a fault in IceTune; see its log"
+            self.status = "failed"
+            if launcher.closed.done():
+                attempt = 0  # the runner went away, which isn't this connector's doing
+                continue
+            attempt = 1 if time.monotonic() - began > HEALTHY_AFTER else attempt + 1
+            wait = delay(attempt)
+            logger.warning("%s: ended: %s; next start in %.0f s", self.name, self.problem, wait)
+            await asyncio.sleep(wait)
+
+    async def _session(self, launcher):
+        """One life of the connector's process. Always raises: the reason it ended."""
+        memory = self.manifest.memory_mb
+        with self.supervisor.room(memory):
+            self.starts += 1
+            sock = await launcher.start(self.name, self.manifest.entry, memory, self.package)
+            task = None
+            try:
+                reader, writer = await asyncio.open_connection(sock=sock)
+                channel = Channel(reader, writer, self.folder, self.log)
+                start = {"api": self.manifest.data["api"], "instance": self.name, "settings": self.settings}
+                task = asyncio.create_task(channel.run(start))
+                done, _ = await asyncio.wait([task, channel.ready], timeout=START_TIMEOUT,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                if not done:
+                    raise CallError("failed", f"not ready within {START_TIMEOUT} seconds")
+                if not task.done():
+                    self.channel, self.status, self.problem = channel, "ok", None
+                    logger.info("%s: running", self.name)
+                try:
+                    await task
+                except CallError as err:
+                    if err.kind != "unavailable":
+                        raise
+                    raise CallError("unavailable", await self._why(launcher)) from None
+            finally:
+                self.channel = None
+                if task:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+                else:
+                    sock.close()
+                with contextlib.suppress(LauncherError):  # it has usually ended by itself
+                    await launcher.stop(self.name)
+
+    async def _why(self, launcher):
+        reasons = {"memory": f"it used more than its {self.manifest.memory_mb} MB of memory", "exited": "it crashed",
+                   "stopped": "it was stopped"}
+        try:
+            async with asyncio.timeout(5):
+                reason = await asyncio.shield(launcher.ended(self.name))
+        except (TimeoutError, LauncherError):
+            return "the connector closed its channel"
+        return reasons.get(reason, reason)
+
+    async def stop(self):
+        if self.task:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+        self.status, self.problem = "stopped", None
+
+    def redact(self, line: str) -> str:
+        for secret in self.secrets:
+            line = line.replace(secret, "[secret]")
+        return results.clean(line[:2000])
+
+    def log(self, line: str):
+        if self.lines(time.monotonic()):
+            logger.info("%s: %s", self.name, self.redact(line))
+
+    # Calls
+
+    async def _call(self, capability, op, **args):
+        if capability and capability not in self.manifest.capabilities:
+            raise CallError("failed", f"{self.manifest.id} can't {capability}")
+        if not self.channel:
+            raise CallError("unavailable", self.problem or "the connector is starting")
+        return await self.channel.call(op, CALL_TIMEOUT, **args)
+
+    def _checked(self, check, *args):
+        try:
+            return check(*args)
+        except results.ResultError as err:
+            logger.warning("%s: refused an answer: %s", self.name, self.redact(str(err)))
+            raise CallError("failed", f"the connector's answer was refused: {err}") from None
+
+    async def search(self, query: str, kinds: list[str], limit: int, cursor: str | None = None):
+        answer = await self._call("search", "search", query=query, kinds=kinds, limit=limit, cursor=cursor)
+        return self._checked(self.checker.page, answer, limit)
+
+    async def browse(self, parent: str | None, limit: int, cursor: str | None = None):
+        answer = await self._call("browse", "browse", parent=parent, limit=limit, cursor=cursor)
+        return self._checked(self.checker.page, answer, limit)
+
+    async def item(self, key: str):
+        return self._checked(self.checker.item, await self._call(None, "item", key=key))
+
+    async def metadata(self, key: str):
+        return self._checked(self.checker.metadata, await self._call(None, "metadata", key=key))
+
+    async def resolve(self, key: str):
+        return self._checked(self.checker.stream, await self._call("resolve", "resolve", key=key))
+
+    def listen(self, key: str):
+        """The audio of a stream that `resolve` answered with Held(). Close the generator to stop it."""
+        if "live" not in self.manifest.capabilities or not self.channel:
+            raise CallError("unavailable", self.problem or "the connector can't hold a stream")
+        return self.channel.listen(key, AUDIO_TIMEOUT)
+
+
+def line_limit():
+    """Lets LOG_LINES lines a minute through."""
+    window, count = 0.0, 0
+
+    def allow(now):
+        nonlocal window, count
+        if now - window >= 60:
+            window, count = now, 0
+        count += 1
+        return count <= LOG_LINES
+
+    return allow
+
+
+class Supervisor:
+    def __init__(self, extensions, control=CONTROL):
+        self.extensions, self.control = Path(extensions), control
+        self.instances = {}
+        self.launcher = None
+        self.arrived = asyncio.Condition()
+        self.used_mb = 0
+        self.task = None
+
+    async def __aenter__(self):
+        self.task = asyncio.create_task(self._connect())
+        return self
+
+    async def __aexit__(self, *_):
+        await asyncio.gather(*(i.stop() for i in self.instances.values()))
+        self.task.cancel()
+        await asyncio.gather(self.task, return_exceptions=True)
+        if self.launcher:
+            self.launcher.close()
+
+    async def _connect(self):
+        """Keep a connection to the runner, which may start after IceTune or restart on its own."""
+        attempt = 0
+        while True:
+            try:
+                launcher = await AsyncLauncher.connect(self.control)
+            except (OSError, LauncherError) as err:
+                attempt += 1
+                if attempt == 1:
+                    logger.warning("the connector runner isn't there: %s", err)
+                await asyncio.sleep(min(delay(attempt), 15))
+                continue
+            attempt = 0
+            async with self.arrived:
+                self.launcher = launcher
+                self.arrived.notify_all()
+            await asyncio.shield(launcher.closed)
+            self.launcher = None
+            logger.warning("the connector runner went away")
+
+    async def connected(self) -> AsyncLauncher:
+        async with self.arrived:
+            await self.arrived.wait_for(lambda: self.launcher and not self.launcher.closed.done())
+            return self.launcher
+
+    @contextlib.contextmanager
+    def room(self, memory_mb: int):
+        """Hold a share of the runner's memory. If all connectors used what they may, the kernel would otherwise end
+        the largest one, whoever is to blame."""
+        total = self.launcher.memory_mb if self.launcher else None
+        if total is not None and self.used_mb + memory_mb > total:
+            raise CallError("unavailable", f"needs {memory_mb} MB, but only {total - self.used_mb} of the runner's "
+                                           f"{total} MB are left; raise the runner's memory limit")
+        self.used_mb += memory_mb
+        try:
+            yield
+        finally:
+            self.used_mb -= memory_mb
+
+    def add(self, name: str, manifest: Manifest, values: dict | None = None, package: str | None = None) -> Instance:
+        """Start an instance. Raises SettingsError when its settings don't fit the manifest."""
+        if name in self.instances:
+            raise ValueError(f"{name} exists")
+        instance = Instance(self, name, manifest, values or {}, package)
+        self.instances[name] = instance
+        instance.task = asyncio.create_task(instance.run())
+        return instance
+
+    async def remove(self, name: str):
+        await self.instances.pop(name).stop()

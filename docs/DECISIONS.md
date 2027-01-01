@@ -60,3 +60,10 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   another's code and get its secrets
 - **2026-12-31** · decision · coordinating session (owner may veto) · CPU shares per connector wait until custom
   connectors (0.4) — _why:_ F1 to 0.3 run built-in connectors only
+- **2026-12-31** · decision · session (owner may veto) · Connector API 0.1: connectors are Python classes with coroutine
+  methods, answer with plain data, and name a file or URL instead of sending the audio. Only a live stream they hold
+  open themselves goes through their channel (`docs/CONNECTOR-API.md`) — _why:_ audio that IceTune fetches itself needs
+  no copying through a second process, and its address can be checked; it stays changeable until it is frozen at 1.0
+- **2026-12-31** · decision · session (owner may veto) · IceTune starts no more connectors than the runner's memory
+  holds: each counts with its manifest's `memory_mb` — _why:_ when the container runs full, the kernel may end an honest
+  connector

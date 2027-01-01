@@ -18,9 +18,9 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Client API, OpenAPI, versioned in the URL (`/api/v1`): search, resolve, import, metadata, segments, downloads and
       recordings; the source format on every stream
 - [ ] A token per client
-- [ ] Connector runtime, manifest format and SDK, with capability flags (search, browse, resolve, live, download,
-      import)
-- [ ] Fixture provider as the first connector (local test files with known tags)
+- [x] Connector runtime, manifest format and SDK, with capability flags (search, browse, resolve, live, download,
+      import; the last two get their operations in F4 and F3)
+- [x] Fixture provider as the first connector (local test files with known tags)
 - [ ] Test player and minimal admin panel
 - [ ] CI that builds the image; test builds to the IceSuite test repository, release images to GitHub Container
       Registry (needs the GitHub repository)

@@ -19,7 +19,8 @@ do. Code: [`src/icetune/runner`](../src/icetune/runner); proof: [`tests/isolatio
   resolver, the home network and the internet don't exist from inside, by name or by address.
 - **No control port.** IceTune commands the launcher over a Unix socket on a volume the two containers share. File
   rights and the caller's user id decide who may connect.
-- **A private channel per connector.** The launcher makes a socket pair for each instance and gives IceTune one end.
+- **A private channel per connector.** The launcher makes a socket pair for each instance and gives IceTune one end
+  (what goes through it: [CONNECTOR-API.md](CONNECTOR-API.md)).
   Settings, secrets and audio go through it, never through the launcher, a command line or the environment. A
   connector can't pose as another, because it only holds its own end.
 - **The gateway knows connectors by token.** They share one address, so IceTune gives each its own random token over

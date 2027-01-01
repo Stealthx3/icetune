@@ -66,6 +66,15 @@ def status(pid="self"):
     return dict(line.split(":\t", 1) for line in lines if ":\t" in line)
 
 
+def container_memory():
+    """The container's memory limit in MiB, so that IceTune starts no more than fit; None when there is no limit."""
+    try:
+        limit = read("/sys/fs/cgroup/memory.max").strip()
+    except OSError:
+        return None  # an older control-group layout
+    return int(limit) // (1024 * 1024) if limit.isdigit() else None
+
+
 def check_setup():
     """Refuse to run in a container that isn't as closed as the isolation relies on."""
     own = status()
@@ -297,7 +306,7 @@ class Launcher:
             number = msg.get("id")
             op = msg.get("op")
             if op == "hello":
-                answer = {"protocol": PROTOCOL, "slots": len(self.free)}
+                answer = {"protocol": PROTOCOL, "slots": len(self.free), "memory_mb": container_memory()}
                 fds = [self.gateway.fileno()]
             elif op == "start":
                 uid, close = self.start(msg.get("instance"), msg.get("path"), msg.get("entry"), msg.get("memory_mb"))
