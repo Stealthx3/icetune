@@ -275,7 +275,8 @@ function showInstances(instances) {
         make("span", { class: "quiet" }, it.id === it.connector ? it.id : `${it.id}, ${it.connector}`),
         it.problem ? make("div", { class: "problem" }, it.problem) : null,
         it.old.length ? make("div", { class: "quiet" }, `It no longer has these settings: ${it.old.join(", ")}. `
-          + "Their old values are hidden. Change and save it to remove them.") : null),
+          + "Their old values are hidden. Change and save it to remove them. A version that has them, "
+          + "such as an older one, then needs them entered again.") : null),
       make("span", { class: `status ${it.status}` }, it.status),
       it.known ? button("Change", async () => change(row, it), `Change ${it.name}`) : null,
       button("Remove", async () => {

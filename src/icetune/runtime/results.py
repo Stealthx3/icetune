@@ -29,8 +29,10 @@ class Page(sdk.Page):
 
 
 class Checker:
-    def __init__(self, manifest: Manifest, settings: dict, secrets: list[str], log=lambda _: None):
-        self.manifest, self.settings, self.secrets, self.log = manifest, settings, secrets, log
+    def __init__(self, manifest: Manifest, settings: dict, secrets: list[str], log=lambda _: None,
+                 tokens=()):
+        self.manifest, self.settings, self.log = manifest, settings, log
+        self.secrets, self.tokens = secrets, tokens
 
     def item(self, data) -> sdk.Item:
         item, problems = self._item(data)
@@ -108,7 +110,7 @@ class Checker:
             return sdk.File(path)
         if kind == "url":
             try:
-                own = urls.check(self.manifest, data.get("url"), self.settings, self.secrets)
+                own = urls.check(self.manifest, data.get("url"), self.settings, self.secrets, self.tokens)
             except urls.UrlError as err:
                 raise ResultError(f"source: the URL {err}") from None
             return sdk.Url(data["url"], headers(data.get("headers"), self.manifest.headers) if own else {})

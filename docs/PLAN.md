@@ -52,9 +52,10 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [x] **Gate** before the first connector that uses the network, and before the client API plays or shows anything from an
       address (review of icetune#22): the warning about the home's address ends only with a public one; no instance can
       use up what all share; no address in the log; audio and pictures survive a redirect to nonsense
-- [ ] Before the playlists connector (review of icetune#21): a playlist whose entries on another host carry its own token
-      would have all of them refused, because IceTune takes that for a leak. Decide when the source's own text may
-      carry it
+- [x] Before the playlists connector (review of icetune#21): a playlist's entries on other hosts may carry its own token,
+      except over http when its address is https
+- [ ] With the panel's Update step for connectors: it drops a stored value whose setting changes from secret to another type,
+      which would otherwise be shown (review of icetune#21)
 - [ ] Before the first connector with a wildcard host: the manifest says which setting goes into the host name. Until then
       any changed text, choice or number asks for the stored secrets
 - [ ] Admin M3U, PLS and XSPF playlists as the first real source

@@ -129,7 +129,8 @@ class Admins:
         """`by` is a session's id or TERMINAL."""
         self.db.execute("INSERT INTO admin_log (at, who, what, about) VALUES (?, ?, ?, ?)",
                         (clock(), by, what, about[:200]))
-        self.db.execute("DELETE FROM admin_log WHERE n <= (SELECT max(n) FROM admin_log) - ?", (LOG_LINES,))
+        self.db.execute("DELETE FROM admin_log WHERE n <= (SELECT n FROM admin_log ORDER BY n DESC LIMIT 1 OFFSET ?)",
+                        (LOG_LINES,))  # by their count, because `note_again` leaves gaps
 
     def note_again(self, by: str, what: str, id: str):
         """One line for each session and instance, with their number, so that tries push nothing out of the log."""

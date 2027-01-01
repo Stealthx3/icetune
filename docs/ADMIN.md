@@ -111,7 +111,8 @@ Until step 3 is done, signing in is refused, because the browser says `https` an
   a key whatever mixes letters and digits, 8 digits or more, and long or oddly capitalised words. It can't recognise one that
   looks like an ordinary word, such as a pass phrase.
 - **Settings that a connector no longer has,** as after an update, are hidden too, because one may have been a secret. The
-  panel names them, and saving the connector removes them.
+  panel names them, and saving the connector removes them. After going back to an older version, they have to be entered
+  again.
 - **When an address of a connector is changed,** its secrets have to be entered again. Otherwise somebody with a stolen
   session could have them sent to a place of their own. For a hidden address this holds even when the same one is entered, so
   that nobody can find it out by trying. The log counts such tries.

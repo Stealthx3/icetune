@@ -250,8 +250,8 @@ class Gateway:
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         return context
 
-    def line(self, manifest: Manifest, settings: dict, secrets: list[str]) -> "Line":
-        return Line(self, manifest, settings, secrets)
+    def line(self, manifest: Manifest, settings: dict, secrets: list[str], tokens=()) -> "Line":
+        return Line(self, manifest, settings, secrets, tokens)
 
     def permitted(self, address: str, port: int) -> bool:
         """IPv6 is off: a home's prefix is public and changes, and a provider's own way of carrying IPv4 inside IPv6
@@ -317,8 +317,9 @@ class Wish:
 class Line(AbstractResolver):
     """One instance's way out: its own connections, its own lookups, and what its manifest declares."""
 
-    def __init__(self, gateway: Gateway, manifest: Manifest, settings: dict, secrets: list[str]):
-        self.gateway, self.manifest, self.settings, self.secrets = gateway, manifest, settings, secrets
+    def __init__(self, gateway: Gateway, manifest: Manifest, settings: dict, secrets: list[str], tokens=()):
+        self.gateway, self.manifest, self.settings = gateway, manifest, settings
+        self.secrets, self.tokens = secrets, tokens
         self.places, self.pictures = asyncio.Semaphore(LOOKUPS), asyncio.Semaphore(PICTURES)
         self.client = None
 
@@ -351,7 +352,7 @@ class Line(AbstractResolver):
     def _check(self, url, content: bool) -> tuple[urls.Address, bool]:
         """The address taken apart, and whether the connector may send headers there."""
         try:
-            own = urls.check(self.manifest, url, self.settings, self.secrets)
+            own = urls.check(self.manifest, url, self.settings, self.secrets, self.tokens)
         except urls.UrlError as err:
             raise GatewayError(f"the address {err}") from None
         if not own and not content:

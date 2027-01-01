@@ -177,3 +177,6 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   behind a proxy, and a short list of what is needed can be read before adding a connector
 - **2027-01-01** · decision · session (owner may veto) · One instance gets at most 16 of the 32 connections to one address and 2 of
   the 4 places for pictures — _why:_ it can't stop the others, and has still twice as many as questions at once
+- **2027-01-01** · decision · coordinating session (owner may veto) · Values from the query of an address in the settings never
+  make IceTune refuse a returned address, except a key of an https address on an http one. Replaces "only if its name and its
+  look say that it is a secret" — _why:_ the source gave out that token itself, and its entries carry it

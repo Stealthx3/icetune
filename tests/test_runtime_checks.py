@@ -313,8 +313,9 @@ def test_a_source_s_own_token_in_the_addresses_it_names(entered, returned, fine)
         if fine:
             check()
         else:
-            with pytest.raises((results.ResultError, gateway.GatewayError), match="secrets"):
+            with pytest.raises((results.ResultError, gateway.GatewayError)) as caught:
                 check()
+            assert "secrets" in getattr(caught.value, "reason", str(caught.value))
 
 
 def test_a_default_address_is_no_secret():
