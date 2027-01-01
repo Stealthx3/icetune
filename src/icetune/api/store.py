@@ -32,7 +32,7 @@ SCOPES = ("catalogue", "stream", "download", "record", "import")
 # together with an entry in `upgrades` for each file whose existing tables have to change.
 VERSION = 3
 
-# The register's size. One entry takes about a kilobyte (docs/ITEMS.md).
+# The register's size. An ordinary entry takes about 700 bytes.
 MAX_ENTRIES, SLACK = 1_000_000, 20_000  # room is made above the first, and above both nothing new comes in
 MAX_BYTES = 2 * 1024 ** 3
 PIECE = 500  # entries removed at once, so that other jobs get in between

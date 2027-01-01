@@ -185,11 +185,11 @@ class Channel:
         else:
             reply = await self._file(what, args)
         with contextlib.suppress(ConnectionError):
+            await self.writer.drain()  # before the answer: the connector may ask the next question as soon as it has it
             try:
                 self._send({"answer": number, **reply})
             except wire.WireError:
                 self._send({"answer": number, "error": "the answer is too long"})
-            await self.writer.drain()
 
     async def _file(self, what, args) -> dict:
         try:

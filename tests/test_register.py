@@ -223,7 +223,7 @@ def test_the_panel_asks_about_an_id_used_before(panel):  # noqa: F811
     async def test(it):
         SHELVES["one"], SHELVES["one-2"] = OnShelf("a"), OnShelf("a")
         await it.sign_in()
-        add = {"connector": "shelf", "id": "one", "settings": {}}
+        add = {"connector": "feed", "id": "one", "settings": {}}
         await it.good("POST", "/api/instances", add)
         await until(lambda: it.it.sup.instances["one"].status == "ok")
         old = await it.it.first()

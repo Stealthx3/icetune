@@ -166,7 +166,7 @@ def test_closing_waits_but_not_for_ever(tmp_path, monkeypatch, caplog):
 
     def write(register, then):
         with store.at_once(register.db):
-            register.db.execute("INSERT INTO art VALUES ('a', 'b', 'c')")
+            register.db.execute("INSERT INTO art VALUES ('a', 'b', 'c', 'd')")
             then(register)
 
     def endless(register):
@@ -190,7 +190,7 @@ def test_closing_waits_but_not_for_ever(tmp_path, monkeypatch, caplog):
     took, found, _ = asyncio.run(test(endless))  # it is broken off, and undone
     assert 0.3 <= took < 2 and not found
     took, found, _ = asyncio.run(test(lambda _: time.sleep(0.2)))  # control: what ends in time is kept
-    assert took < 0.3 and found == ("b", "c")
+    assert took < 0.3 and found == ("b", "c", "d")
 
     async def hopeless():
         register, gate = Register(tmp_path), threading.Event()
