@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# IceTune client API v1: proposal, revision 3 (31 Dec 2026). No code is built against it until it is accepted.
+# IceTune client API v1: proposal, revision 4 (31 Dec 2026). No code is built against it until it is accepted.
 openapi: 3.1.1
 info:
   title: IceTune client API
-  version: 1.0.0-draft.3
+  version: 1.0.0-draft.4
   summary: "One API for every IceTune client: search, browse, resolve, metadata, segments, imports, downloads and recordings."
   description: |
     Every client (IceTune-Jellyfin first) gets its own token from the administrator and sends it as
@@ -59,6 +59,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Health"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "503":
           description: Not ready
           content:
@@ -81,6 +83,8 @@ paths:
                 $ref: "#/components/schemas/Version"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/me:
     get:
@@ -98,6 +102,8 @@ paths:
                 $ref: "#/components/schemas/Client"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/connectors:
     get:
@@ -125,6 +131,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/search:
     get:
@@ -169,6 +177,8 @@ paths:
           $ref: "#/components/responses/CursorExpired"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/browse:
     get:
@@ -199,6 +209,8 @@ paths:
           $ref: "#/components/responses/BrowseGone"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/items/{id}:
     parameters:
@@ -227,6 +239,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/ItemGone"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
   /api/v1/items/{id}/metadata:
     parameters:
@@ -254,6 +268,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/ItemGone"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
 
@@ -288,6 +304,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/ItemGone"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
 
@@ -302,8 +320,8 @@ paths:
       description: >-
         Returns a stream URL on IceTune that a media player can open without a header, and the source's format. The
         URL holds an opaque capability, never the client's token. It can be opened any number of times (seeking sends
-        new range requests) until it ends: at `expires_at` when unused, which each request moves on, or at `ends_at`
-        whatever happens. Then resolve again. It also ends at once when the token is revoked or loses its stream
+        new range requests) until it ends: after its idle time without use, or at `ends_at` whatever happens. An open
+        response counts as use, so idle time starts when the last one closes. Then resolve again. It also ends at once when the token is revoked or loses its stream
         scope, when the user is no longer mapped to the client, or when the user may no longer use the connector
         instance that serves it. An item with no source for now gets 409 no-source.
       security:
@@ -337,6 +355,8 @@ paths:
           $ref: "#/components/responses/FormatUnavailable"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "502":
           $ref: "#/components/responses/SourceFailed"
 
@@ -389,6 +409,8 @@ paths:
           $ref: "#/components/responses/Problem"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "502":
           $ref: "#/components/responses/SourceFailed"
 
@@ -462,6 +484,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
         "502":
@@ -509,6 +533,8 @@ paths:
           $ref: "#/components/responses/Problem"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
   /api/v1/imports/{job}:
@@ -536,6 +562,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
 
@@ -546,9 +574,10 @@ paths:
       summary: Start a download job for an item the client wants to keep
       description: >-
         Creating the job reserves one download of the source's cap, so jobs that are never confirmed can't get around
-        it; a cap with nothing left gets 429 cap-reached. Confirming settles the reservation. Cancelling or failing
-        before the whole file was sent releases it. A job whose file was sent in full counts even if it is then
-        cancelled or never confirmed. A job expires 24 hours after it becomes ready.
+        it; a cap with nothing left gets 429 cap-reached. The job counts from the first audio byte it sends, once
+        however often the file is requested, and stays counted when it is cancelled, expires or is never confirmed.
+        The reservation is released only when the job ends without having sent any audio, or when the source failed.
+        A job expires 24 hours after it becomes ready.
       security:
         - clientToken: [download]
       parameters:
@@ -579,6 +608,8 @@ paths:
           $ref: "#/components/responses/FormatUnavailable"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
   /api/v1/downloads/{job}:
@@ -606,12 +637,14 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
     delete:
       tags: [jobs]
       operationId: cancelDownload
-      summary: Cancel a download job; its reservation is released unless the whole file was already sent
+      summary: Cancel a download job; its reservation is released only if no audio was sent yet
       security:
         - clientToken: [download]
       responses:
@@ -625,6 +658,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
   /api/v1/downloads/{job}/file:
@@ -666,6 +701,8 @@ paths:
           $ref: "#/components/responses/JobExpired"
         "416":
           $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
         "502":
@@ -677,7 +714,7 @@ paths:
     post:
       tags: [jobs]
       operationId: confirmDownload
-      summary: Confirm the file was saved; settles the reservation and adds the file to the client's holdings
+      summary: Confirm the file was saved, which adds it to the client's holdings; the cap already counted it when audio was sent
       security:
         - clientToken: [download]
       requestBody:
@@ -701,6 +738,8 @@ paths:
           $ref: "#/components/responses/Problem"
         "410":
           $ref: "#/components/responses/JobExpired"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
 
@@ -740,6 +779,8 @@ paths:
           $ref: "#/components/responses/FormatUnavailable"
         "429":
           $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
   /api/v1/recordings/{job}:
@@ -767,12 +808,14 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
     delete:
       tags: [jobs]
       operationId: cancelRecording
-      summary: Cancel a recording and discard what was recorded; nothing is counted
+      summary: Cancel a recording and discard what was recorded; against a cap it counts only if audio was already sent
       security:
         - clientToken: [record]
       responses:
@@ -786,6 +829,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
   /api/v1/recordings/{job}/stop:
@@ -815,6 +860,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
   /api/v1/recordings/{job}/file:
@@ -840,6 +887,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/JobExpired"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
         "502":
@@ -875,6 +924,8 @@ paths:
           $ref: "#/components/responses/Problem"
         "410":
           $ref: "#/components/responses/JobExpired"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
 
@@ -1050,6 +1101,12 @@ components:
             $ref: "#/components/schemas/Problem"
     FormatUnavailable:
       description: The requested output format isn't available in this IceTune version or for this source (type format-unavailable)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    InternalError:
+      description: A fault in IceTune itself (internal-error)
       content:
         application/problem+json:
           schema:
@@ -1313,9 +1370,10 @@ components:
           type: string
           format: date-time
           description: >-
-            When the URL ends if unused. Each request moves it on by the idle time: the item's duration, and never
-            less than 30 minutes; 30 minutes for a live stream; no idle limit when the duration is unknown. Never
-            later than ends_at.
+            When the URL ends if it isn't used from now on. An open response counts as use: the URL never ends from
+            idleness while one is open, and the idle time starts when the last one closes. Idle time is the item's
+            duration, and never less than 30 minutes; 30 minutes for a live stream; no idle limit when the duration
+            is unknown. Never later than ends_at.
         ends_at:
           type: string
           format: date-time
@@ -1512,7 +1570,9 @@ components:
           type: boolean
         cap:
           type: string
-          description: What this job holds of the source's download cap; absent when the source has none
+          description: >-
+            What this job holds of the source's download cap; absent when the source has none. reserved: no audio sent
+            yet. counted: audio was sent. released: the job ended without sending audio, or the source failed.
           x-extensible-enum: [reserved, counted, released]
         expires_at:
           type: string

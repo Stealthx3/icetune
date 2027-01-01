@@ -1,8 +1,8 @@
 # Proposal: IceTune client API v1
 
-_Status: proposal, revision 3 (31 Dec 2026), after the second review. No code is built against it until it is accepted._
+_Status: proposal, revision 4 (31 Dec 2026), after the third review. No code is built against it until it is accepted._
 _Description: [`openapi/icetune-api-v1.yaml`](../../openapi/icetune-api-v1.yaml) (OpenAPI 3.1.1), version
-`1.0.0-draft.3`._
+`1.0.0-draft.4`._
 
 ## Scope
 
@@ -53,8 +53,9 @@ Milestones fill it in:
 4. **Stream URLs are reusable capabilities.**
    - `resolve` returns `/api/v1/streams/{stream}`, holding a random id of at least 128 bits, never the client's token.
    - The URL can be opened any number of times, because seeking sends new range requests.
-   - **Idle time:** each request moves `expires_at` on by the item's duration, and never by less than 30 minutes*, so
-     a paused podcast survives. A live stream gets 30 minutes*. An item of unknown length has no idle limit, only the
+   - **Idle time:** an open response counts as use, so hours of radio on one connection never run out. Idle time
+     starts when the last open response closes. It is the item's duration, and never less than 30 minutes*, so a
+     paused podcast survives. A live stream gets 30 minutes*. An item of unknown length has no idle limit, only the
      maximum below.
    - **Maximum:** the URL ends 24 hours* after `resolve` (`ends_at`), however much it is used, and an open response is
      closed then. The client asks for a new URL. A leaked URL therefore never lives longer than a day.
@@ -97,12 +98,14 @@ Milestones fill it in:
    and the job reports `size`, `sha256`, `suggested_path`, `license` and `tags`. The client confirms the save with
    size and SHA-256, which adds the file to its holdings. Items carry a `downloadable` flag.
    - **Caps:** creating the job reserves one download of the source's cap (429 `cap-reached` when none is left).
-     Confirming settles it; cancelling or failing releases it.
-   - **No way round:** once the whole file was sent, the download counts, even if the client then cancels or never
-     confirms. Otherwise a client could take every file and cancel each time.
-   - An unconfirmed job expires 24 hours* after it becomes ready.
+   - **No way round:** the job counts from the first audio byte it sends, and stays counted when the client cancels,
+     never confirms or lets it expire, however much of the file it took. Otherwise a client could take all but the
+     last byte, cancel and repeat. A job counts once, however many requests fetch its file, so resuming costs nothing.
+   - **Released** only when the job ends without having sent any audio, or when the source failed.
+   - An unconfirmed job expires 24 hours* after it becomes ready. Recordings follow the same rules where a source's
+     cap covers them.
 9. **Recordings separate stop from cancel.** `POST …/stop` ends the recording and keeps what was recorded, so the file
-   completes and can be confirmed. `DELETE` cancels and discards it; nothing is counted. A recording can also be
+   completes and can be confirmed. `DELETE` cancels and discards it. A recording can also be
    announced with a future `start`, so IceTune starts identifying the station's songs in time.
 10. **Imports match, never fetch.** Entries in an imported file are matched against IceTune's sources, and URLs inside
     the file are never fetched. Limits: 5 MiB per file and 10,000 entries (413 beyond either).
@@ -190,12 +193,15 @@ repository or its owner's name did.
 problem types, "gone" against "without a source for now", ids that survive a rebuild, and caps reserved when the job
 is made.
 
+**Third review:**
+- An open response counts as use; idle time starts when it closes.
+- A download counts from its first audio byte, and is released only if none was sent or the source failed.
+- Every operation declares 500 `internal-error`.
+
 ## Where I went further than the second review
 
 - **404 never means "gone".** The review had 404 for gone items. 410 `item-gone` says it explicitly, so a lost
   database or a wrong address can't make a client delete its library.
-- **A cancel after the whole file was sent still counts.** Releasing on every cancel would leave the way round the cap
-  that the reservation is meant to close.
 - From the first revision: one type, `format-unavailable`, covers every output format that isn't available yet.
 
 ## Checking
