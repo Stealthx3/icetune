@@ -53,7 +53,7 @@ async function ask(method, path, body, again = true) {
     signedOut();
   }
   if (!response.ok) {
-    throw Object.assign(new Error(answer.error || `IceTune answered ${response.status}.`), { fields: answer.fields });
+    throw Object.assign(new Error(answer.error || `IceTune answered ${response.status}.`), { fields: answer.fields, before: answer.before });
   }
   return answer;
 }
@@ -141,6 +141,8 @@ async function refresh(poll = false) {
   $("network").textContent = state.network || "";
   $("network").hidden = !state.network;
   showHome(state.home);
+  $("register").textContent = state.register || "";
+  $("register").hidden = !state.register;
   $("runner").hidden = state.runner === "ok";
   part("scopes", state.scopes, showScopes);
   part("clients", state.clients, showClients);
@@ -345,13 +347,27 @@ function showAdding([connectors, used]) {
   draw();
   form.replaceChildren(make("label", { for: "adding-connector" }, "Connector"), choice, rest,
     make("button", {}, "Add connector"));
+  const add = async (id, again) => {
+    await ask("POST", "/api/instances", { connector: choice.value, id, again,
+      name: form.elements.name.value, settings: entered(form) });
+    form.closest("details").open = false;
+    await refresh();
+  };
   form.onsubmit = (event) => {
     event.preventDefault();
     act(form, async () => {
-      await ask("POST", "/api/instances", { connector: choice.value, id: form.elements.id.value,
-        name: form.elements.name.value, settings: entered(form) });
-      form.closest("details").open = false;
-      await refresh();
+      form.querySelector("#used-before")?.remove();
+      try {
+        await add(form.elements.id.value, false);
+      } catch (error) {
+        if (!error.before) throw error;
+        const old = form.elements.id.value;
+        const ways = make("div", { id: "used-before", class: "loud", role: "alert" }, make("p", {}, error.message),
+          button(`Go on with ${old}`, () => add(old, true)), " ",
+          button(`Use ${error.before.free} instead`, () => add(error.before.free, false)));
+        form.append(ways);
+        ways.scrollIntoView({ block: "nearest" });
+      }
     });
   };
 }

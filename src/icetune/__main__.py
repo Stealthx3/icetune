@@ -67,7 +67,7 @@ async def open_data(data: Path, stop: asyncio.Event) -> tuple[Config, Register] 
         config = None
         try:
             config = Config(data)
-            return config, Register(data)
+            return config, Register(data, {it.id: it.connector for it in config.instances()})
         except DataError as err:
             if config:
                 config.close()
@@ -109,7 +109,7 @@ async def serve(data: Path, extensions: Path, address: str | None, port: int, co
                 stack.callback(keeping.cancel)
                 panel = None  # made first: it adds its tables, which nobody else may be using by then
                 try:
-                    panel = Panel(config, supervisor, Reach.of(env)).app()
+                    panel = Panel(config, supervisor, Reach.of(env), register).app()
                 except ReachError as err:  # the music goes on without it
                     logger.error("no panel: %s", err)
                 port = await listen(stack, Api(config, register, supervisor).app(), address, port)
@@ -156,6 +156,9 @@ def change_instances(config: Config, args):
         for key in settings.hidden(manifest, values):
             sys.exit(f"{key}: this address may hold a password or key, and secrets don't belong on a command line; "
                      "enter it on the panel")
+        if config.used_before(args.id, args.connector):
+            print(f"{args.id} was used before with this connector: what apps saved from it works again. For another "
+                  f"source, remove it and take a new id, such as {config.free_id(args.id)}.")
         config.add_instance(args.id, args.connector, args.name, values)
         Admins(config).note(TERMINAL, "added a connector", f"{args.id} ({args.connector})")
     elif args.action == "list":

@@ -118,6 +118,9 @@ Until step 3 is done, signing in is refused, because the browser says `https` an
   that nobody can find it out by trying. The log counts such tries.
 - **Secret settings** lie in `config.db` on the data
   volume, readable by IceTune's user; the vault comes later. **Backups of `data` contain them,** so keep those safe.
+- **Before an update changes a database,** IceTune keeps a copy beside it, such as `config.db.version-2`. To go back to the
+  older IceTune, stop it, put the copies in the place of the files, and delete the ones ending in `-wal` and `-shm`. **A copy holds the secrets of its time,** so delete it
+  once the new version has proved itself.
 - **The log** on the panel lists sign-ins and every change, from the terminal too, without secrets. It keeps the last
   1,000 lines and shows the newest 100. Wrong codes are one line with their number, so nobody can push the others out.
   Those refused by the limit aren't counted.

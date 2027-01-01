@@ -61,10 +61,11 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Admin M3U, PLS and XSPF playlists as the first real source
 - [x] Before audio is served to several people: read and write the databases outside the event loop, so that a slow disk
       or a lock doesn't stall the sound
-- [ ] Request limits for each client, with artwork and searches at once (an image request holds up to 10 MB, and 32 slow
-      searches fill a connector), and a limit on the register's size. Once it has one, an id that a list still holds
-      and the register no longer does makes that list `partial`
-- [ ] An instance id that is used again for another connector must not make old item ids point to that one
+- [x] Request limits for each client, with artwork and searches at once, and a limit on the register's size. An id that a
+      list still holds and the register no longer does makes that list `partial`. Limits over time come in F3
+- [x] An instance id that is used again for another connector must not make old item ids point to that one
+- [ ] An audio file that hangs on the extensions volume mustn't hold up IceTune's end until Docker kills it (review of
+      icetune#25; harmless for now, since it only reads)
 - [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media
       player; a failing source falls back to the next
 

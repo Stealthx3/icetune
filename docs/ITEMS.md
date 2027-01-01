@@ -41,8 +41,12 @@ last seen. What an app sees of a joined item is put together from them:
 
 ## Ids
 
-Every id is made from one source's entry: its connector instance and the source's own key. It is therefore the same when
+Every id is made from one source's entry: its connector, the instance and the source's own key. It is therefore the same when
 IceTune's database is built again. **An id always leads to the item that its own entry is in.**
+
+**When an instance id is used again,** old item ids never lead to another connector: they answer 409 `no-source`. With the same
+connector they work again. IceTune can't tell whether that is the same source, such as the same server, so the panel asks and
+offers a new id.
 
 | What happens | Id A | Id B |
 | --- | --- | --- |
@@ -57,6 +61,18 @@ depends on a table of old ids that could be lost.
 
 An app that meets an `id` other than the one it asked for, or `aliases` it has stored, puts its entries together under
 `id`. An app that sees `split_into` can look at the parts; its own entry stays valid.
+
+## How many IceTune remembers
+
+The register holds up to 1,000,000 entries or 2 GB, whichever comes first. Above that, room is made in small pieces:
+
+- **Entries that no source has named for longest go first,** from the instance that has most. So one connector can't push out
+  what the others have.
+- **What an app has opened stays:** every entry that was asked for by its id, played or browsed into, and joined ones. Apps may
+  have stored these ids.
+- **If only such entries are left,** new ones are refused. Lists are then `partial` and name the instance, and the panel says
+  that the register is full.
+- A list that was begun before and has lost entries since is `partial`, too.
 
 ## Not built yet
 

@@ -13,6 +13,7 @@ from icetune.runtime.gateway import UNREACHABLE, GatewayError
 
 KINDS = {"failed", "not-found", "gone", "no-source", "rate-limited"}
 MAX_CALLS = 32
+MAX_LISTS = 24  # of these, so that playing gets through while lists are slow
 MAX_ASKS = 8
 PIECES = 4  # audio pieces a connector may send ahead of the listener, per stream: at most 1 MiB
 # What is read from one connector in a second, with one second's worth at once. More waits, which slows only its sender.
@@ -40,7 +41,7 @@ class Channel:
         self.loop = asyncio.get_running_loop()
         self.ready = self.loop.create_future()
         self.numbers = itertools.count(1)
-        self.slots = asyncio.Semaphore(MAX_CALLS)
+        self.slots, self.lists = asyncio.Semaphore(MAX_CALLS), asyncio.Semaphore(MAX_LISTS)
         self.calls = {}  # id: future of the answer
         self.streams = {}  # id: queue of audio pieces, then None or a CallError
         self.asks = set()
@@ -204,8 +205,9 @@ class Channel:
     async def call(self, op: str, timeout: float, **args):
         """One call and its raw answer, which still has to be checked (results.py)."""
         number, began, sent = next(self.numbers), self.loop.time(), False
+        first = self.lists if op in ("search", "browse") else contextlib.nullcontext()
         try:
-            async with asyncio.timeout(timeout), self.slots:
+            async with asyncio.timeout(timeout), first, self.slots:
                 sent = True
                 future = self.calls[number] = self.loop.create_future()
                 self._send({"id": number, "call": op, "args": args})

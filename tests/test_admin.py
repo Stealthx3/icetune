@@ -80,7 +80,7 @@ def panel(lab, monkeypatch):  # noqa: F811
     """panel(test, **settings): calls test(browser), which isn't signed in yet."""
     def runner(test, **env):
         async def inner(it):
-            admin = server.Panel(it.config, it.sup, Reach.of(env))
+            admin = server.Panel(it.config, it.sup, Reach.of(env), it.register)
             admin.connectors |= {"shelf": SHELF, "keyed": KEYED, "feed": FEED, "net": NET, "quiet": QUIET, "open": OPEN,
                                  "loud": LOUD}
             async with TestClient(Http(admin.app()), cookie_jar=DummyCookieJar()) as http:

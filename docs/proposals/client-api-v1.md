@@ -251,6 +251,18 @@ repository or its owner's name did.
 | `not-implemented` | 501 | declared, but not built in this version |
 | `source-failed` | 502 | the source failed, took too long or its connector isn't running, and no other could serve the request |
 
+### When an app meets 429
+
+IceTune limits what one token does at once: 8 lists (searches, browsing), 16 single items, and 16 pictures. More requests
+wait up to 10 seconds for their turn, and 256 of each kind may wait. So an app meets 429 only if it asks for far more than
+its people can look at.
+
+- **Wait for `Retry-After`, then ask again.** Without it, wait longer each time.
+- **Never show it as "nothing found",** and never let a sync take it for an empty library. Show what you have, and that the rest
+  is still loading.
+- In a list, one source that asks to wait is named in `errors`, and the list is `partial`. That is a source's limit, not
+  IceTune's.
+
 ## Versioning and stability
 
 - The API's version is SemVer, separate from IceTune's version and the connector API's.

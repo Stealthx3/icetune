@@ -186,3 +186,15 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
 - **2027-01-01** · decision · session (owner may veto) · Each database has one thread, and what belongs together is one job on it.
   At the end IceTune waits about 7 seconds in all, then breaks the running job off — _why:_ Docker kills after 10 seconds,
   and SQLite undoes what wasn't finished
+- **2027-01-01** · decision · session (owner may veto) · One client gets 8 lists, 16 single items and 16 pictures at once, and more
+  wait up to 10 seconds. The plan had 4, 8 and 8 with 5 seconds — _why:_ an app's server asks for a whole household: three
+  home pages at once with a source that takes a second would have met those
+- **2027-01-01** · decision · coordinating session (owner may veto) · The register holds 1,000,000 entries or 2 GB. What no app has
+  opened makes room, the longest unseen first — _why:_ a connector could otherwise fill the disk; an id that an app may have
+  stored must keep working
+- **2027-01-01** · decision · coordinating session (owner may veto) · The same instance id with the same connector brings its old
+  item ids back; the panel asks first and offers a new id — _why:_ restoring a source is the usual reason, but IceTune can't
+  tell another server under the same connector
+- **2027-01-01** · decision · coordinating session (owner may veto) · Before a file's tables change, IceTune keeps a copy of it
+  beside it, such as `register.db.version-2`. Without room for that it changes nothing and says so — _why:_ an older IceTune
+  can't read the new tables, and the register can't be derived again

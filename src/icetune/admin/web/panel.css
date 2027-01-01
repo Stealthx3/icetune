@@ -36,8 +36,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 summary { cursor: pointer; color: var(--accent); width: fit-content; }
 pre { background: var(--soft); padding: .6rem .8rem; border-radius: .35rem; white-space: pre-wrap;
   overflow-wrap: anywhere; }
-#message, #warning, #network, #runner, #token, .loud { border: 1px solid var(--line); border-left: 4px solid var(--accent);
+#message, #warning, #network, #register, #runner, #token, .loud { border: 1px solid var(--line); border-left: 4px solid var(--accent);
   border-radius: .35rem; padding: .6rem .8rem; }
-#message, #runner, .loud { border-left-color: var(--bad); }
+#message, #register, #runner, .loud { border-left-color: var(--bad); }
 #log { font-size: .9rem; }
 #log .list > li { padding: .35rem .8rem; }

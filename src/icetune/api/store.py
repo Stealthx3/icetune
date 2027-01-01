@@ -5,15 +5,19 @@ and it belongs in the backup."""
 import asyncio
 import contextlib
 import hashlib
+import itertools
 import json
 import logging
 import os
 import queue
+import re
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
 from base64 import urlsafe_b64encode
+from collections import Counter
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +30,12 @@ SCOPES = ("catalogue", "stream", "download", "record", "import")
 
 # The version of both files' tables. Raise it with every change that an older IceTune couldn't work with, and only
 # together with an entry in `upgrades` for each file whose existing tables have to change.
-VERSION = 2
+VERSION = 3
+
+# The register's size. One entry takes about a kilobyte (docs/ITEMS.md).
+MAX_ENTRIES, SLACK = 1_000_000, 20_000  # room is made above the first, and above both nothing new comes in
+MAX_BYTES = 2 * 1024 ** 3
+PIECE = 500  # entries removed at once, so that other jobs get in between
 
 
 class DataError(Exception):
@@ -46,7 +55,7 @@ def at_once(db: sqlite3.Connection):
         raise
 
 
-def connect(path: Path, schema: str, upgrades: dict[int, str] | None = None) -> sqlite3.Connection:
+def connect(path: Path, schema: str, upgrades: dict | None = None) -> sqlite3.Connection:
     owner = f"must belong to user {os.getuid()}, who runs IceTune"
     if not os.access(path.parent, os.R_OK | os.W_OK | os.X_OK):
         raise DataError(f"the data folder {path.parent} must exist and {owner.removeprefix('must ')}")
@@ -59,7 +68,7 @@ def connect(path: Path, schema: str, upgrades: dict[int, str] | None = None) -> 
         raise DataError(f"{path} can't be opened: {err}") from None
 
 
-def _connect(path: Path, schema: str, upgrades: dict[int, str]) -> sqlite3.Connection:
+def _connect(path: Path, schema: str, upgrades: dict) -> sqlite3.Connection:
     db = sqlite3.connect(path, timeout=5, autocommit=True, check_same_thread=False)
     try:
         version, = db.execute("PRAGMA user_version").fetchone()
@@ -73,14 +82,44 @@ def _connect(path: Path, schema: str, upgrades: dict[int, str]) -> sqlite3.Conne
             return db
         with at_once(db):
             version, = db.execute("PRAGMA user_version").fetchone()  # the terminal's commands may have been first
+            if 0 < version < VERSION:
+                copy(path, version)
             for old in range(version, VERSION) if version else ():
-                run(db, upgrades.get(old, ""))
+                change = upgrades.get(old, "")
+                change(db) if callable(change) else run(db, change)
             run(db, schema)
             db.execute(f"PRAGMA user_version = {VERSION}")
     except BaseException:
         db.close()
         raise
     return db
+
+
+def copy(path: Path, version: int):
+    """Keeps the file as it is beside it, before its tables change: an older IceTune can't read the new ones. Nobody
+    writes meanwhile, because the caller holds the file."""
+    kept, new = Path(f"{path}.version-{version}"), Path(f"{path}.version-{version}.new")
+    size = sum(file.stat().st_size for file in (path, Path(f"{path}-wal")) if file.exists())
+    try:
+        new.unlink(missing_ok=True)
+        if shutil.disk_usage(path.parent).free < 3 * size:  # the copy, and the change itself
+            raise OSError(f"the disk has too little room; it needs {3 * size // 1024 ** 2 + 1} MB")
+        os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        with contextlib.closing(sqlite3.connect(path)) as source, contextlib.closing(sqlite3.connect(new)) as target:
+            source.backup(target)
+        for file in (new, path.parent):
+            at = os.open(file, os.O_RDONLY)
+            try:
+                os.fsync(at)
+            finally:
+                os.close(at)
+            if file == new:
+                os.replace(new, kept)
+    except (OSError, sqlite3.Error) as err:
+        with contextlib.suppress(OSError):
+            new.unlink()
+        raise DataError(f"{path} has to change for this version of IceTune, and the copy before that can't be made: "
+                        f"{err}. Nothing was changed") from None
 
 
 def run(db: sqlite3.Connection, script: str):
@@ -167,6 +206,8 @@ class Config(Store):
             CREATE TABLE IF NOT EXISTS instances (
                 position INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, connector TEXT NOT NULL, name TEXT,
                 settings TEXT NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS former (
+                id TEXT NOT NULL, connector TEXT NOT NULL, PRIMARY KEY (id, connector)) STRICT;
         """))
         self.out, self.tell = set(), []  # clients removed by this process, and whom to tell about one
 
@@ -223,7 +264,24 @@ class Config(Store):
         self.db.execute("UPDATE instances SET name = ?, settings = ? WHERE id = ?", (name, json.dumps(settings), id))
 
     def remove_instance(self, id: str) -> bool:
-        return self.db.execute("DELETE FROM instances WHERE id = ?", (id,)).rowcount > 0
+        with at_once(self.db):
+            self.db.execute("INSERT OR IGNORE INTO former SELECT id, connector FROM instances WHERE id = ?", (id,))
+            return self.db.execute("DELETE FROM instances WHERE id = ?", (id,)).rowcount > 0
+
+    def used_before(self, id: str, connector: str) -> bool:
+        """Whether a removed instance of this connector had the id. Its items' ids then work again."""
+        return bool(self.db.execute("SELECT 1 FROM former WHERE id = ? AND connector = ?", (id, connector)).fetchone())
+
+    def free_id(self, id: str) -> str:
+        """One like it that no instance has or had."""
+        base = re.sub(r"-[0-9]+$", "", id)[:55]
+        return next(new for n in itertools.count(2) if not self.db.execute(
+            "SELECT 1 FROM instances WHERE id = ?1 UNION SELECT 1 FROM former WHERE id = ?1",
+            (new := f"{base}-{n}",)).fetchone())
+
+
+def day() -> int:
+    return int(time.time() // 86400)
 
 
 def public_id(*parts: str) -> str:
@@ -234,10 +292,12 @@ def public_id(*parts: str) -> str:
 @dataclass(frozen=True)
 class Source:
     """One connector instance's entry for an item, as it was last seen. `item` holds the contract's fields that don't
-    depend on the source being there. The id comes from instance and key alone, so it is the same after a rebuild."""
+    depend on the source being there. The id comes from connector, instance and key alone, so it is the same after a
+    rebuild, and an instance id that another connector gets later never leads to that one."""
 
     id: str
     instance: str
+    connector: str
     key: str
     item: dict
     gone: bool
@@ -284,41 +344,116 @@ class Known:
 
 class Register(Store):
     """`items` has a row for each source's entry; `cluster` is the id of the item it belongs to. `splits` remembers
-    which entries left an item."""
+    which entries left an item. `seen` is the day a source last named it. `kept` are those that an app has opened, and
+    joined ones: they never make room for others."""
 
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, connectors: dict[str, str] | None = None):
+        """`connectors` are the instances' now. Entries from before version 3 get them."""
+        def to_3(db):
+            run(db, """
+                ALTER TABLE items ADD COLUMN connector TEXT NOT NULL DEFAULT '';
+                ALTER TABLE items ADD COLUMN art TEXT;
+                ALTER TABLE items ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE items ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE art ADD COLUMN connector TEXT NOT NULL DEFAULT '';
+                UPDATE items SET kept = 1, art = json_extract(item, '$.art')""")
+            for table in ("items", "art"):
+                db.executemany(f"UPDATE {table} SET connector = ? WHERE instance = ?",
+                               [(connector, instance) for instance, connector in (connectors or {}).items()])
+
         super().__init__(connect(folder / "register.db", """
             CREATE TABLE IF NOT EXISTS items (
                 id TEXT PRIMARY KEY, instance TEXT NOT NULL, key TEXT NOT NULL, item TEXT NOT NULL,
-                gone INTEGER NOT NULL DEFAULT 0, cluster TEXT NOT NULL DEFAULT '') STRICT;
+                gone INTEGER NOT NULL DEFAULT 0, cluster TEXT NOT NULL DEFAULT '', connector TEXT NOT NULL DEFAULT '',
+                art TEXT, seen INTEGER NOT NULL DEFAULT 0, kept INTEGER NOT NULL DEFAULT 0) STRICT;
             CREATE INDEX IF NOT EXISTS items_cluster ON items (cluster);
+            CREATE INDEX IF NOT EXISTS items_art ON items (art);
+            CREATE INDEX IF NOT EXISTS items_room ON items (instance, kept, seen);
             CREATE TABLE IF NOT EXISTS splits (
                 id TEXT NOT NULL, part TEXT NOT NULL, PRIMARY KEY (id, part)) STRICT;
             CREATE TABLE IF NOT EXISTS art (
-                id TEXT PRIMARY KEY, instance TEXT NOT NULL, path TEXT NOT NULL) STRICT;
-        """, {1: "ALTER TABLE items ADD COLUMN cluster TEXT NOT NULL DEFAULT ''; UPDATE items SET cluster = id;"}))
+                id TEXT PRIMARY KEY, instance TEXT NOT NULL, path TEXT NOT NULL,
+                connector TEXT NOT NULL DEFAULT '') STRICT;
+        """, {1: "ALTER TABLE items ADD COLUMN cluster TEXT NOT NULL DEFAULT ''; UPDATE items SET cluster = id;",
+              2: to_3}))
+        self.counts = Counter(dict(self.db.execute("SELECT instance, count(*) FROM items GROUP BY instance")))
+        self.full = False  # whether new entries are refused, because nothing may make room for them
 
-    def remember(self, instance: str, seen: list[tuple[str, dict, str | None]]) -> list[Known]:
+    def remember(self, instance: str, seen: list[tuple[str, dict, str | None]], connector: str = "") -> list:
         """The items that a source's entries belong to. Each of `seen` is the source's key, the entry and the path of
-        its artwork. Unchanged rows aren't written."""
-        rows, art = [], []
+        its artwork. Unchanged rows are written once a day. New entries that a full register refuses are None."""
+        today, rows, art = day(), {}, {}
+        ids = []
         for key, item, path in seen:
+            picture = None
             if path is not None:
-                item = item | {"art": public_id("art", instance, path)}
-                art.append((item["art"], instance, path))
-            id = public_id("item", instance, key)
-            rows.append((id, instance, key, json.dumps(item, ensure_ascii=False), id))
+                picture = public_id("art", connector, instance, path)
+                item = item | {"art": picture}
+            ids.append(id := public_id("item", connector, instance, key))
+            rows[id] = (id, instance, key, json.dumps(item, ensure_ascii=False), id, connector, picture, today)
+            art[id] = (picture, instance, path, connector)
         with at_once(self.db):
+            before = dict(self.db.execute(
+                "SELECT id, art FROM items WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),)))
+            new = [id for id in rows if id not in before]
+            room = MAX_ENTRIES + SLACK - self.counts.total() if self.bytes() <= MAX_BYTES * 1.02 else 0
+            refused = new[max(0, room):]
+            for id in refused:
+                del rows[id], art[id]
             self.db.executemany("""
-                INSERT INTO items VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT (id) DO UPDATE
-                SET item = excluded.item, gone = 0 WHERE item <> excluded.item OR gone""", rows)
-            self.db.executemany("INSERT INTO art VALUES (?, ?, ?) ON CONFLICT DO NOTHING", art)
-        return [self.item(row[0]) for row in rows]
+                INSERT INTO items (id, instance, key, item, cluster, connector, art, seen)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE
+                SET item = excluded.item, art = excluded.art, seen = excluded.seen, gone = 0
+                WHERE item <> excluded.item OR gone OR seen < excluded.seen""", rows.values())
+            self.db.executemany("INSERT INTO art VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                                [picture for picture in art.values() if picture[0]])
+            self._drop_art({old for id, old in before.items() if old != art[id][0]})
+        self.counts[instance] += len(new) - len(refused)
+        if refused:
+            self.full = True
+        elif not self.over():
+            self.full = False
+        return [self.item(id) for id in ids]
+
+    # Its size
+
+    def bytes(self) -> int:
+        """What is in use. The file itself doesn't shrink, but the rest of it is used again."""
+        pages, free, size = (self.db.execute(f"PRAGMA {name}").fetchone()[0]
+                             for name in ("page_count", "freelist_count", "page_size"))
+        return (pages - free) * size
+
+    def over(self, part: float = 1) -> bool:
+        return self.counts.total() > MAX_ENTRIES * part or self.bytes() > MAX_BYTES * part
+
+    def make_room(self) -> bool:
+        """Remove a small piece of what no app has opened: what wasn't seen for longest, from the instance that has
+        most, so that one connector can't push out the others' entries. Returns whether to go on."""
+        if not self.over(0.99):
+            self.full = False
+            return False
+        for instance, _ in self.counts.most_common():
+            found = self.db.execute("SELECT id, art FROM items WHERE instance = ? AND kept = 0 ORDER BY seen, rowid "
+                                    "LIMIT ?", (instance, PIECE)).fetchall()
+            if found:
+                with at_once(self.db):
+                    self.db.executemany("DELETE FROM items WHERE id = ?", [(id,) for id, _ in found])
+                    self._drop_art({art for _, art in found})
+                self.counts[instance] -= len(found)
+                self.full = False
+                return True
+        self.full = self.over()
+        return False
+
+    def _drop_art(self, ids: set):
+        """Of these, the ones that no entry has any more."""
+        self.db.executemany("DELETE FROM art WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM items WHERE art = ?1)",
+                            [(id,) for id in ids if id])
 
     def item(self, id: str) -> Known | None:
         """The item that this id leads to now."""
         rows = self.db.execute("""
-            SELECT id, instance, key, item, gone FROM items
+            SELECT id, instance, connector, key, item, gone FROM items
             WHERE cluster = (SELECT cluster FROM items WHERE id = ?) ORDER BY id <> cluster, rowid""", (id,)).fetchall()
         if not rows:
             return None
@@ -326,8 +461,16 @@ class Register(Store):
             SELECT DISTINCT part.cluster FROM splits JOIN items AS kept ON kept.id = splits.id
             JOIN items AS part ON part.id = splits.part
             WHERE kept.cluster = ?1 AND part.cluster <> ?1 ORDER BY part.cluster""", (rows[0][0],))
-        return Known(tuple(Source(*row[:3], json.loads(row[3]), bool(row[4])) for row in rows),
+        return Known(tuple(Source(*row[:4], json.loads(row[4]), bool(row[5])) for row in rows),
                      tuple(part for part, in parts))
+
+    def open(self, id: str) -> Known | None:
+        """The same for an app that wants this one. It may have stored the id, so its entries stay from now on."""
+        known = self.item(id)
+        if known and self.db.execute("SELECT 1 FROM items WHERE cluster = ? AND NOT kept", (known.id,)).fetchone():
+            with contextlib.suppress(sqlite3.OperationalError):  # a full disk mustn't stop anybody from playing
+                self.db.execute("UPDATE items SET kept = 1 WHERE cluster = ?", (known.id,))
+        return known
 
     def items(self, ids) -> list[Known | None]:
         return [self.item(id) for id in ids]
@@ -349,7 +492,7 @@ class Register(Store):
                 raise ValueError("only items of one kind can be joined")
             first, second = sorted((it.id for it in items), key=lambda id: self.db.execute(
                 "SELECT rowid FROM items WHERE id = ?", (id,)).fetchone())
-            self.db.execute("UPDATE items SET cluster = ? WHERE cluster = ?", (first, second))
+            self.db.execute("UPDATE items SET cluster = ?1, kept = 1 WHERE cluster IN (?1, ?2)", (first, second))
         return self.item(first)
 
     def split(self, id: str, sources: set[str]) -> tuple[Known, Known]:
@@ -367,6 +510,6 @@ class Register(Store):
             self.db.execute("INSERT OR IGNORE INTO splits VALUES (?, ?)", (known.id, part))
         return self.item(known.id), self.item(part)
 
-    def art(self, id: str) -> tuple[str, str] | None:
-        """The connector instance and the path in its folder."""
-        return self.db.execute("SELECT instance, path FROM art WHERE id = ?", (id,)).fetchone()
+    def art(self, id: str) -> tuple[str, str, str] | None:
+        """The connector instance, the path in its folder, and the connector."""
+        return self.db.execute("SELECT instance, path, connector FROM art WHERE id = ?", (id,)).fetchone()
