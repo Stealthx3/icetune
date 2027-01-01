@@ -103,6 +103,10 @@ def setting_up() -> str:
     check("SQLite can sort more than /tmp holds", inside("icetune", SORT, fine=False) == "fine")
     command = ("exec", "-T", "icetune", "python", "-m")
     compose(*command, "icetune.connectors.fixture.library", "/extensions/fixture/fixtures")
+    compose("exec", "-T", "icetune", "mkdir", "-p", "/extensions/playlists")  # as in docs/PLAYLISTS.md
+    compose("cp", "README.md", "icetune:/extensions/playlists/")
+    check("a file can be copied into the folder for playlists",
+          "IceTune" in inside("icetune", "print(open('/extensions/playlists/README.md').read())"))
     compose(*command, "icetune", "instance", "add", "fixture", "fixture", "--name", "Test files")
     token = compose(*command, "icetune", "client", "add", "Image test").decode().split()[-1]
     compose("restart", "icetune")

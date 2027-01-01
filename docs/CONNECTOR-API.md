@@ -38,8 +38,8 @@ may run at once.
 - **Errors:** `NotFound`, `Gone` (only when the source says so: clients may delete the item), `NoSource`, `RateLimited`
   (with seconds to wait) and `ConnectorError`. Callers see the text of these errors. Any other exception counts as a
   fault in the connector and fails that call only; its text goes to IceTune's log, and the caller gets a general one.
-- **Context:** `self.context` has the instance's `settings`, `read_file` and `list_files` for its own folder, `fetch`, and
-  `log`.
+- **Context:** `self.context` has the instance's `settings`, `read_file` and `list_files` for its own folder, `fetch`,
+  `log`, and `note`: what the administrator sees beside the instance on the panel while it runs, in place of the last one.
   Standard output goes nowhere.
 
 ## Requests
@@ -52,6 +52,8 @@ unreachable, and IceTune's log has the reason. [`EGRESS.md`](EGRESS.md) has the 
 - Redirects are followed, but only to the manifest's own hosts. Headers don't go along to another origin.
 - `Host`, `User-Agent` and `Accept-Encoding` are IceTune's. Of other headers, common ones are allowed, and the
   `X-…` headers that the manifest names under `headers`.
+- `sdk.refusal(url)` says without a request why an address would be refused, as far as its text shows. It spares people
+  entries that can never play. IceTune checks again itself.
 - There is no cookie store: what a source sets stands in `headers`, and the connector sends it back itself.
 
 ## What IceTune checks
@@ -116,3 +118,4 @@ Connectors written with the SDK never see this. Frames are a kind, a length and 
 | IceTune | audio frame | a piece of the body that `fetch` brings: the question's number in 4 bytes, then the data |
 | IceTune | `{answer, result}` or `{answer, error}` | its answer, after all pieces |
 | connector | `{log}` | a line for IceTune's log |
+| connector | `{note}` | a text of at most 1000 characters for the panel, or `null` |

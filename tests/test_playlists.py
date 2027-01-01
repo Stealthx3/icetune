@@ -7,7 +7,7 @@ import time
 import pytest
 import yaml
 from test_gateway import API, PRIVATE, World, answer, to, world  # noqa: F401 - world is a fixture
-from test_runtime import failure, quick, run, until  # noqa: F401 - quick and run are fixtures
+from test_runtime import FakeLauncher, failure, quick, run, until  # noqa: F401 - quick and run are fixtures
 
 from icetune import sdk
 from icetune.connectors import playlists
@@ -493,6 +493,31 @@ def test_an_address_at_home(run, caplog):  # noqa: F811
             await sup.remove("playlists")
 
     run(test)
+
+
+def test_an_address_through_icetune(world, quick, tmp_path, caplog):  # noqa: F811
+    """With its real gateway and a server on this machine. The address holds a token, which nobody gets to see."""
+    caplog.set_level("INFO")
+    launcher = FakeLauncher(str(tmp_path / "control.sock"))
+    source = f"{API}/lists/all.m3u?token=s3cret-t0ken99"
+
+    async def test(it: World):
+        it.pages["/lists/all.m3u?token=s3cret-t0ken99"] = answer(
+            b"#EXTM3U\none.mp3?token=s3cret-t0ken99\nhttp://radio.example.com/live\nhttp://nas.local/x\n")
+        async with supervisor.Supervisor(tmp_path, str(tmp_path / "control.sock"), it.gateway) as sup:
+            lists = sup.add("playlists", supervisor.built_in()["playlists"], {"source": source})
+            await until(lambda: lists.status == "ok")
+            shown, = (await lists.browse(None, 50)).items
+            found = (await lists.browse(shown.key, 50)).items
+            assert [(i.kind, i.title) for i in found] == [
+                ("track", "api.example.org (1)"), ("station", "radio.example.com (2)")]
+            urls = [(await lists.resolve(i.key)).source.url for i in found]
+            assert urls == [f"{API}/lists/one.mp3?token=s3cret-t0ken99", "http://radio.example.com/live"]
+            assert f"1 {playlists.HOME}" in lists.note and lists.refusal is None
+            assert "t0ken99" not in lists.note + caplog.text + repr(found)
+
+    world(test)
+    launcher.server.close()
 
 
 def test_the_gateway_knows_what_is_at_home(world):  # noqa: F811

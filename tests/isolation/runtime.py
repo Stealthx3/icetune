@@ -19,6 +19,8 @@ SIZE = 2 * 1024 * 1024
 class Canned:
     """A way out that answers by itself; tests/egress has the real one."""
 
+    at_home = False
+
     async def fetch(self, _args, piece):
         for _ in range(8):
             await piece(b"x" * (SIZE // 8))

@@ -58,7 +58,10 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       which would otherwise be shown (review of icetune#21)
 - [ ] Before the first connector with a wildcard host: the manifest says which setting goes into the host name. Until then
       any changed text, choice or number asks for the stored secrets
-- [ ] Admin M3U, PLS and XSPF playlists as the first real source
+- [x] Admin M3U, PLS and XSPF playlists as the first real source (`docs/PLAYLISTS.md`), from an address or a folder of files.
+      Playing their addresses comes with the stream endpoint
+- [ ] Later for playlists: upload on the panel; search; playlists within playlists; HLS; the home network with the `lan`
+      permission (0.4)
 - [x] Before audio is served to several people: read and write the databases outside the event loop, so that a slow disk
       or a lock doesn't stall the sound
 - [x] Request limits for each client, with artwork and searches at once, and a limit on the register's size. An id that a
