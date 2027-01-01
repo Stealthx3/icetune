@@ -536,6 +536,64 @@ def test_an_address_with_a_password_is_a_secret(panel, caplog):
     panel(test)
 
 
+HIDDEN = {"server": "https://someone:hunter2x@radio.example.org/list.m3u", "key": "k3y-value"}  # pii-scan: allow
+
+
+def test_a_shortened_address_can_t_be_saved(panel):
+    """What the panel shows after "Set now:" looks like an address, so somebody will copy and change it."""
+    async def test(it):
+        SHELVES["one"] = OnShelf("a")
+        await it.sign_in()
+        await it.good("POST", "/api/instances", {"connector": "feed", "id": "one", "settings": HIDDEN})
+        shown = (await it.good("GET", "/api/state"))["instances"][0]["addresses"]["server"]
+        for copied in (shown, shown.replace("list", "other"), "https://a.example.org/?token=…",
+                       "https://%E2%80%A6@radio.example.org/"):  # pii-scan: allow (no email address)
+            status, said = await it.ask("PUT", "/api/instances/one", {"settings": {"server": copied, "key": "new"}})
+            assert status == 400 and "stands for" in said["fields"]["settings.server"], copied
+            assert it.it.config.instances()[0].settings == HIDDEN
+        await it.good("PUT", "/api/instances/one", {"settings": {"server": "https://a.example.org/", "key": "new"}})
+
+    panel(test)
+
+
+def test_a_hidden_address_can_t_be_guessed(panel, caplog):
+    """A right guess must look exactly like a wrong one."""
+    caplog.set_level("INFO")
+
+    async def test(it):
+        SHELVES["one"] = OnShelf("a")
+        await it.sign_in()
+        await it.good("POST", "/api/instances", {"connector": "feed", "id": "one", "settings": HIDDEN})
+        said = [await it.ask("PUT", "/api/instances/one", {"settings": {"server": guess}}) for guess in (
+            HIDDEN["server"].replace("hunter2x", "hunter2y"), HIDDEN["server"])]
+        assert said[0] == said[1] and said[0][0] == 400 and set(said[0][1]["fields"]) == {"settings.key"}
+        assert it.it.config.instances()[0].settings == HIDDEN
+        line, = [x for x in (await it.good("GET", "/api/state"))["log"] if "without its secrets" in x["what"]]
+        assert line["about"] == "one, 2 times" and "hunter2" not in str(line) + caplog.text
+        await it.good("PUT", "/api/instances/one", {"settings": {"note": "n"}})  # control: nothing else asks for them
+        await it.good("PUT", "/api/instances/one", {"settings": HIDDEN})
+
+    panel(test)
+
+
+def test_a_renamed_setting_s_old_value_stays_hidden(panel):
+    async def test(it):
+        SHELVES["one"] = OnShelf("a")
+        await it.sign_in()
+        await it.good("POST", "/api/instances", {"connector": "feed", "id": "one", "settings": HIDDEN | {"note": "n"}})
+        renamed = [s | {"key": "new_key"} if s["key"] == "key" else s for s in FEED.data["settings"]]
+        it.panel.connectors["feed"] = manifests.check(FEED.data | {"settings": renamed})  # an update
+        state = await it.good("GET", "/api/state")
+        assert "k3y-value" not in str(state)
+        one, = state["instances"]
+        assert one["old"] == ["key"] and one["secrets"] == ["server"] and one["settings"] == {"note": "n"}
+        await it.good("PUT", "/api/instances/one", {"settings": {"note": "n"}})  # saving takes it away
+        assert it.it.config.instances()[0].settings == {"server": HIDDEN["server"], "note": "n"}
+        assert (await it.good("GET", "/api/state"))["instances"][0]["old"] == []
+
+    panel(test)
+
+
 def test_errors_name_their_fields(panel):
     async def test(it):
         await it.sign_in()
