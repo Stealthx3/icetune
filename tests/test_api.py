@@ -792,7 +792,7 @@ def test_a_joined_item_over_the_api(lab):
     async def test(it):
         one, two = await it.shelf("one", "x"), await it.shelf("two", "x")
         a, b = (i["id"] for i in (await it.good("/api/v1/search?q=x"))["items"])
-        it.register.join(a, b)
+        a, (b,) = (joined := it.register.join(a, b)).id, joined.aliases  # either may have been seen first
         item = await it.good(f"/api/v1/items/{b}")
         assert item["id"] == a and item["aliases"] == [b]
         assert [s["instance"] for s in item["sources"]] == ["one", "two"]
