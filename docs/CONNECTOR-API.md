@@ -66,8 +66,8 @@ Every answer is untrusted:
 - **Files:** relative paths inside the connector's folder. Links are never followed.
 - **URLs:** `http` or `https`, without a user name, on a public host within the manifest's `hosts` or `open_hosts`. Private
   and special addresses are refused in every notation, and so are names that mean the home network. Headers stay only on
-  the connector's own hosts. The [egress gateway](EGRESS.md) checks the resolved address and every redirect as well. Playing
-  from a URL isn't built yet.
+  the connector's own hosts. The [egress gateway](EGRESS.md) checks the resolved address and every redirect as well.
+  For an item whose artwork is a URL, IceTune asks `item(key)` again each time an app wants the picture.
 - **Secrets:** IceTune removes the values of the instance's `secret` settings from log lines and error messages,
   percent-encoded ones too, and refuses a URL that holds one on an open host (only secrets of 6 characters or more). That
   catches carelessness, not intent. A user name and password inside a `url` setting count as one. Values in the query

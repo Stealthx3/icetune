@@ -1,8 +1,7 @@
 # Playlists
 
 The connector `playlists` shows M3U, PLS and XSPF playlists: music files, and radio stations or files on the internet.
-Add it on the [admin panel](ADMIN.md), once for each playlist address or folder. Apps can't play entries that are addresses
-yet; that is the next step of F2.
+Add it on the [admin panel](ADMIN.md), once for each playlist address or folder.
 
 ## From an address
 

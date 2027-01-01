@@ -4,8 +4,7 @@ Every request that leaves IceTune goes through one module, [`gateway.py`](../src
 no network: they ask for a request over their private channel, and IceTune makes it and hands back the answer. This page is
 the design, with the points of its security reading of 1 January 2027, and says what the administrator can set.
 
-The [playlists connector](PLAYLISTS.md) uses it. Not built yet: the client API doesn't play from addresses. That comes next in
-F2.
+The [playlists connector](PLAYLISTS.md) uses it, and apps get audio and pictures from addresses through it.
 
 ## For the administrator: your home's own public address
 
@@ -89,17 +88,37 @@ IceTune follows at most 5, and each is checked like a new request.
 - After a 303, and after a 301 or 302 to a POST, the next request is a GET without a body. 307 and 308 keep the body at the
   same origin and fail otherwise.
 
+## What an app and a source learn
+
+Audio (`/streams/{id}`) and pictures (`/art/{id}`) from an address pass through IceTune. Neither side sees the other:
+
+- **To the source** go IceTune's own headers, those that the connector returned (only to the manifest's own hosts), and for
+  audio one range of bytes, written anew. Nothing else of the app's request does: no cookie, no address, no player's name.
+- **To the app** go the audio, its size, the range, and a type and an `ETag` of IceTune's own. No other header of the source
+  does, and no answer or problem names the address. The log names the host at most.
+- **Only audio is passed on.** The source's type must be one that IceTune knows. If the source doesn't say one, the first bytes
+  decide, then the connector's format. Web pages, playlists and HLS are refused. So is every picture but JPEG, PNG and WebP,
+  by its first bytes, whatever the source calls it.
+- **Ranges:** an answer must be the part that was asked for. If its size, type or version isn't that of the file which the app
+  began with, the request fails, and the app resolves again: parts of two files are never put together. With `If-Range` the
+  app gets the whole new file instead. Live audio has no ranges.
+- **Each listener has one connection to the source,** read only as fast as the listener takes it. It ends with the listener.
+  Bytes beyond the announced size aren't passed on, and a body that is too short is cut off, so that a player can tell.
+- **The register keeps no address of a picture.** IceTune asks the connector for the item again each time.
+
 ## Limits
 
 | | `fetch` | Audio | Pictures |
 | --- | --- | --- | --- |
 | Time | 15 seconds in all | 25 to the answer, then 30 of silence | 20 in all |
 | Slowest | | 500 bytes a second, over 30 seconds of waiting | |
-| At once | 8 for each instance, 64 for IceTune | the client API's limits | 2 for each instance, 4 for IceTune |
+| At once | 8 for each instance, 64 for IceTune | 64 for each instance, 256 for IceTune | 2 for each instance, 4 for IceTune |
 | Sent | 256 KiB | nothing | nothing |
 | Received | 2 MiB, counted unpacked | no limit | 10 MB |
 
 - **Connections to one address:** 32 at once from all instances together, and 16 from one.
+- **Audio for apps:** 4 responses for one stream address, 32 for one app. Each one from a server is a connection of its own.
+- **Pictures in memory:** 64 MB of those that are on their way to apps; more are asked to come again.
 - **Memory:** the answer to `fetch` goes on to the connector in pieces of at most 256 KiB as it arrives. IceTune never holds the
   whole.
 - **Packed answers** are unpacked for `fetch` in small steps. For audio and pictures IceTune asks for unpacked data and refuses

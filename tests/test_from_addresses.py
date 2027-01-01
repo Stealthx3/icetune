@@ -73,7 +73,7 @@ def test_what_the_source_and_the_app_learn(there, caplog):
             "host": "radio.example.com", "user-agent": gateway.AGENT, "accept-encoding": "identity", "accept": "*/*"}
         assert headers["Content-Type"] == "audio/mpeg" and headers["Content-Length"] == str(len(SONG))
         assert set(headers) == {
-            "Content-Type", "Content-Length", "Accept-Ranges", "ETag", "Referrer-Policy", "X-IceTune-Source-Format",
+            "Content-Type", "Content-Length", "Accept-Ranges", "Etag", "Referrer-Policy", "X-IceTune-Source-Format",
             "Content-Security-Policy", "X-Content-Type-Options", "Server", "Cache-Control", "Date"}
         assert headers["ETag"] != '"x1"' and headers["Server"] == "IceTune" and headers["Cache-Control"] == "no-store"
         said = f"{stream} {dict(headers)}"
@@ -189,7 +189,8 @@ def test_only_audio_is_passed_on(there, said, format, data, shown):
     async def test(it, world):
         world.pages["/a"] = answer(data, *([f"Content-Type: {said}"] if said else []))
         status, headers, _ = await play(it, (await resolved(it, format=format))["url"])
-        assert (status, headers["Content-Type"]) == ((200, shown) if shown else (502, "application/problem+json"))
+        kind = headers["Content-Type"].partition(";")[0]
+        assert (status, kind) == ((200, shown) if shown else (502, "application/problem+json"))
 
     there(test)
 
