@@ -126,9 +126,13 @@ class Streams:
         transport = request.transport
 
         async def watch():
-            while self.allowed(entry):
-                await asyncio.sleep(CHECK)
-            transport.abort()
+            try:
+                while self.allowed(entry):
+                    await asyncio.sleep(CHECK)
+            except Exception:  # without an answer, the response must not go on
+                logger.exception("couldn't check a stream of %s", entry.instance.name)
+            if transport:
+                transport.abort()
 
         watcher = asyncio.create_task(watch())
         try:

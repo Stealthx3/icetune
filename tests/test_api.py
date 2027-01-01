@@ -621,7 +621,7 @@ def test_when_a_stream_address_ends(lab, monkeypatch):
     lab(test)
 
 
-@pytest.mark.parametrize("way", ["client", "instance", "life"])
+@pytest.mark.parametrize("way", ["client", "instance", "life", "unknown"])
 def test_an_open_response_ends_with_its_right(lab, monkeypatch, way):
     monkeypatch.setattr(streams, "CHECK", 0.05)
 
@@ -639,8 +639,13 @@ def test_an_open_response_ends_with_its_right(lab, monkeypatch, way):
                 it.config.remove_client(it.client.id)
             elif way == "instance":
                 await it.sup.remove("one")
-            else:
+            elif way == "life":
                 monkeypatch.setattr(streams, "LIFE", 0)
+            else:
+                def broken(_):
+                    raise sqlite3.OperationalError("database is locked")
+
+                monkeypatch.setattr(it.config, "client", broken)
             with pytest.raises(ClientError):
                 async with asyncio.timeout(5):
                     await response.content.read()
