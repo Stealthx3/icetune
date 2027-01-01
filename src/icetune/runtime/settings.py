@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 
 from icetune.manifest import Manifest, forbidden
 
+MAX_INTEGER = 10**12  # the same as in the manifest's schema
+
 
 class SettingsError(Exception):
     def __init__(self, *problems):
@@ -37,8 +39,7 @@ def wrong(setting, value):
     if kind == "integer":
         if type(value) is not int:
             return "must be a whole number"
-        low, high = setting.get("minimum"), setting.get("maximum")
-        if (low is not None and value < low) or (high is not None and value > high):
+        if not setting.get("minimum", -MAX_INTEGER) <= value <= setting.get("maximum", MAX_INTEGER):
             return "is outside its limits"
         return None
     if kind == "boolean":

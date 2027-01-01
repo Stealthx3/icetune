@@ -7,7 +7,8 @@ It comes on top of Docker's own filter and closes what user ids and file rights 
 - no listening and no other sockets than IPv4 TCP, so a connector has no port another one could reach, no DNS over
   UDP and no Unix sockets to the launcher. Of socket pairs only streams, because a datagram pair receives from
   strangers;
-- no larger pipes: what a pipe holds isn't in the process's account, and 64 KiB each is the normal size;
+- no larger pipes: what a pipe holds isn't in the process's account, and 64 KiB each is the normal size.
+  No vmsplice either, which puts pages into a pipe and could keep far more memory in use than it seems to hold;
 - no shared memory (shared mappings, memfd, System V and POSIX IPC), which would outlive the process or escape the
   launcher's count. What sockets, pipes and scratch files hold isn't counted per connector: the limit on open files
   keeps the first two small, and the container's total holds the rest;
@@ -40,7 +41,7 @@ ARCHES = {
         "audit": 0xC000003E,
         "calls": {"socket": 41, "socketpair": 53, "clone": 56, "clone3": 435, "mmap": 9, "fcntl": 72},
         "denied": {
-            "fork": 57, "vfork": 58,
+            "fork": 57, "vfork": 58, "vmsplice": 278,
             "bind": 49, "listen": 50, "accept": 43, "accept4": 288, "ptrace": 101, "process_vm_readv": 310,
             "process_vm_writev": 311, "kcmp": 312, "memfd_create": 319, "shmget": 29, "shmat": 30, "msgget": 68,
             "semget": 64, "mq_open": 240, "add_key": 248, "request_key": 249, "keyctl": 250, "bpf": 321,
@@ -51,6 +52,7 @@ ARCHES = {
         "audit": 0xC00000B7,
         "calls": {"socket": 198, "socketpair": 199, "clone": 220, "clone3": 435, "mmap": 222, "fcntl": 25},
         "denied": {
+            "vmsplice": 75,
             "bind": 200, "listen": 201, "accept": 202, "accept4": 242, "ptrace": 117, "process_vm_readv": 270,
             "process_vm_writev": 271, "kcmp": 272, "memfd_create": 279, "shmget": 194, "shmat": 196, "msgget": 186,
             "semget": 190, "mq_open": 180, "add_key": 217, "request_key": 218, "keyctl": 219, "bpf": 280,
