@@ -1,0 +1,1630 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# IceTune client API v1: proposal, revision 4 (31 Dec 2026). No code is built against it until it is accepted.
+openapi: 3.1.1
+info:
+  title: IceTune client API
+  version: 1.0.0-draft.4
+  summary: "One API for every IceTune client: search, browse, resolve, metadata, segments, imports, downloads and recordings."
+  description: |
+    Every client (IceTune-Jellyfin first) gets its own token from the administrator and sends it as
+    `Authorization: Bearer <token>`. Each operation names the scope it needs in its security requirement.
+
+    Rules every client follows:
+    - Item ids are opaque, URL-safe strings. Store them, never parse them. Every id IceTune ever issued keeps
+      resolving: after a merge the old id answers with the surviving item, whose `aliases` list it.
+    - Response enums are open (`x-extensible-enum`): a later v1 may add values, and clients treat an unknown value as
+      "other". Unknown fields are ignored.
+    - A token issued for several users (`users: multiple`) must name the user in `X-IceTune-User` on every user-scoped
+      request; without it the request fails with 400 `user-required`. Single-user tokens never send it. A user the
+      administrator hasn't mapped to the client gets 403 `user-unknown`.
+    - Only 410 `item-gone` means an item was removed for good. An item without a source for now still answers 200,
+      with empty `sources`; a 404 or 403 is never a reason to delete anything.
+    - Branch on a problem's `type`, never on its `title` or `detail`.
+    - Operations a milestone hasn't built answer 501 with a problem document; `GET /version` lists what works.
+    - Stream URLs are capabilities: keep them out of logs and don't share them.
+  license:
+    name: GPL-3.0-or-later
+    identifier: GPL-3.0-or-later
+servers:
+  - url: http://icetune.example.test:8740
+    description: >-
+      Placeholder. Inside its container IceTune listens on all interfaces; the reference Compose file publishes the
+      port on the host's 127.0.0.1 only, and the administrator opens it to a private network or a reverse proxy.
+security:
+  - clientToken: [catalogue]
+tags:
+  - name: service
+    description: Health and version, at the root so that IceSuite's Jellyfin companion link can check them
+  - name: catalogue
+  - name: playback
+  - name: jobs
+    description: Imports, downloads and recordings
+
+paths:
+  /health:
+    get:
+      tags: [service]
+      operationId: getHealth
+      summary: Ready check
+      description: >-
+        200 when IceTune is ready, 503 while it starts or when a required part has failed. Without a token only the
+        overall status is returned; with a valid token the per-part checks are included.
+      security:
+        - {}
+        - clientToken: []
+      responses:
+        "200":
+          description: Ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: Not ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /version:
+    get:
+      tags: [service]
+      operationId: getVersion
+      summary: Versions and working features
+      security:
+        - clientToken: []
+      responses:
+        "200":
+          description: Versions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Version"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/me:
+    get:
+      tags: [service]
+      operationId: getMe
+      summary: The calling client
+      security:
+        - clientToken: []
+      responses:
+        "200":
+          description: This client's name, scopes and user mode
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Client"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/connectors:
+    get:
+      tags: [catalogue]
+      operationId: listConnectors
+      summary: Connector instances this client (and user) may use
+      parameters:
+        - $ref: "#/components/parameters/User"
+      responses:
+        "200":
+          description: Connector instances, in the administrator's order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connectors]
+                properties:
+                  connectors:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ConnectorInstance"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/search:
+    get:
+      tags: [catalogue]
+      operationId: search
+      summary: Search every connector instance this client may use
+      parameters:
+        - $ref: "#/components/parameters/User"
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: kind
+          in: query
+          description: Item kinds to return; all when left out.
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/ItemKind"
+        - name: instance
+          in: query
+          description: Limit to one connector instance.
+          schema:
+            type: string
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          $ref: "#/components/responses/ItemPage"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "410":
+          $ref: "#/components/responses/CursorExpired"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/browse:
+    get:
+      tags: [catalogue]
+      operationId: browse
+      summary: Browse the top level of every connector instance, or the children of one item
+      parameters:
+        - $ref: "#/components/parameters/User"
+        - name: parent
+          in: query
+          description: An item id to list the children of; the instances' top levels when left out.
+          schema:
+            $ref: "#/components/schemas/ItemId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          $ref: "#/components/responses/ItemPage"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/BrowseGone"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/items/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ItemId"
+      - $ref: "#/components/parameters/User"
+    get:
+      tags: [catalogue]
+      operationId: getItem
+      summary: One item, by its current id or any id it was ever known by
+      responses:
+        "200":
+          description: >-
+            The item. Its `id` may differ from the one asked for, after a merge. `sources` is empty while no source
+            can supply it; keep it, because a source may come back.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/ItemGone"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/items/{id}/metadata:
+    parameters:
+      - $ref: "#/components/parameters/ItemId"
+      - $ref: "#/components/parameters/User"
+    get:
+      tags: [catalogue]
+      operationId: getMetadata
+      summary: Tags, identifiers, art and lyrics for an item
+      description: Served from IceTune's caches; never triggers a lookup on this request (enrichment runs in the background, F3).
+      responses:
+        "200":
+          description: Metadata as far as it is known
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Metadata"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/ItemGone"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+
+  /api/v1/items/{id}/segments:
+    parameters:
+      - $ref: "#/components/parameters/ItemId"
+      - $ref: "#/components/parameters/User"
+    get:
+      tags: [catalogue]
+      operationId: getSegments
+      summary: Marked segments of an item (ads, intros, silence)
+      responses:
+        "200":
+          description: Segments, in time order
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [segments]
+                properties:
+                  segments:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Segment"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/ItemGone"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+
+  /api/v1/items/{id}/resolve:
+    parameters:
+      - $ref: "#/components/parameters/ItemId"
+      - $ref: "#/components/parameters/User"
+    post:
+      tags: [playback]
+      operationId: resolve
+      summary: Get a playable stream for an item
+      description: >-
+        Returns a stream URL on IceTune that a media player can open without a header, and the source's format. The
+        URL holds an opaque capability, never the client's token. It can be opened any number of times (seeking sends
+        new range requests) until it ends: after its idle time without use, or at `ends_at` whatever happens. An open
+        response counts as use, so idle time starts when the last one closes. Then resolve again. It also ends at once when the token is revoked or loses its stream
+        scope, when the user is no longer mapped to the client, or when the user may no longer use the connector
+        instance that serves it. An item with no source for now gets 409 no-source.
+      security:
+        - clientToken: [stream]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolveRequest"
+      responses:
+        "200":
+          description: A stream
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stream"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "410":
+          $ref: "#/components/responses/ItemGone"
+        "422":
+          $ref: "#/components/responses/FormatUnavailable"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "502":
+          $ref: "#/components/responses/SourceFailed"
+
+  /api/v1/streams/{stream}:
+    get:
+      tags: [playback]
+      operationId: openStream
+      summary: The audio of a resolved stream
+      description: >-
+        Opened by the media player from the URL `resolve` returned; needs no Authorization header. Supports range
+        requests where the source does. IceTune may fall back to another source only until the first audio byte is
+        sent; from then on the stream stays on that one source, so ranges always come from the same file. If that
+        source fails later, the request fails with 502 and the client resolves again. Responses carry `ETag` (not on
+        live streams), `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; IceTune redacts the capability
+        in its logs.
+      security:
+        - {}
+      parameters:
+        - name: stream
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{22,64}$"
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: If-Range
+          in: header
+          required: false
+          description: The ETag of an earlier response; when the file has changed since, the whole file is sent (200).
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Audio"
+        "206":
+          $ref: "#/components/responses/Audio"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          description: The stream URL has ended (expired, or its token, user or instance lost access; type stream-ended). Resolve again.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "416":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "502":
+          $ref: "#/components/responses/SourceFailed"
+
+  /api/v1/art/{art}:
+    get:
+      tags: [catalogue]
+      operationId: getArt
+      summary: A cover, artist or station image
+      description: >-
+        The address every `art` field points to. Needs the client's token like the rest of the catalogue, so a web
+        page fetches it with the header and not from a bare `img` address. Raster images only, never SVG; responses
+        carry `X-Content-Type-Options: nosniff`.
+      parameters:
+        - name: art
+          in: path
+          required: true
+          description: Opaque id from an `art` address. The same id always means the same image.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{16,128}$"
+        - $ref: "#/components/parameters/User"
+        - name: size
+          in: query
+          description: The longest side wanted, in pixels. IceTune may answer with the nearest size it has.
+          schema:
+            type: integer
+            minimum: 32
+            maximum: 2048
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The image
+          headers:
+            ETag:
+              schema:
+                type: string
+            Cache-Control:
+              description: private, with a maximum age
+              schema:
+                type: string
+            X-Content-Type-Options:
+              description: Always nosniff
+              schema:
+                type: string
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                contentMediaType: image/jpeg
+            image/png:
+              schema:
+                type: string
+                contentMediaType: image/png
+            image/webp:
+              schema:
+                type: string
+                contentMediaType: image/webp
+        "304":
+          description: Unchanged since the ETag in If-None-Match
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+        "502":
+          $ref: "#/components/responses/SourceFailed"
+
+  /api/v1/imports:
+    post:
+      tags: [jobs]
+      operationId: createImport
+      summary: Import a playlist file (M3U, XSPF or CSV export)
+      description: >-
+        Entries are matched against IceTune's sources; URLs inside the file are never fetched. Limits: 5 MiB per file
+        and 10,000 entries (413 beyond either).
+      security:
+        - clientToken: [import]
+      parameters:
+        - $ref: "#/components/parameters/User"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  contentMediaType: application/octet-stream
+                name:
+                  type: string
+                  maxLength: 200
+      responses:
+        "202":
+          $ref: "#/components/responses/JobAccepted"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+  /api/v1/imports/{job}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/User"
+    get:
+      tags: [jobs]
+      operationId: getImport
+      summary: An import's progress and match rate
+      security:
+        - clientToken: [import]
+      responses:
+        "200":
+          description: The import
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportJob"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+
+  /api/v1/downloads:
+    post:
+      tags: [jobs]
+      operationId: createDownload
+      summary: Start a download job for an item the client wants to keep
+      description: >-
+        Creating the job reserves one download of the source's cap, so jobs that are never confirmed can't get around
+        it; a cap with nothing left gets 429 cap-reached. The job counts from the first audio byte it sends, once
+        however often the file is requested, and stays counted when it is cancelled, expires or is never confirmed.
+        The reservation is released only when the job ends without having sent any audio, or when the source failed.
+        A job expires 24 hours after it becomes ready.
+      security:
+        - clientToken: [download]
+      parameters:
+        - $ref: "#/components/parameters/User"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DownloadRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/JobAccepted"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "410":
+          $ref: "#/components/responses/ItemGone"
+        "422":
+          $ref: "#/components/responses/FormatUnavailable"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+  /api/v1/downloads/{job}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/User"
+    get:
+      tags: [jobs]
+      operationId: getDownload
+      summary: A download job
+      security:
+        - clientToken: [download]
+      responses:
+        "200":
+          description: The job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferJob"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+    delete:
+      tags: [jobs]
+      operationId: cancelDownload
+      summary: Cancel a download job; its reservation is released only if no audio was sent yet
+      security:
+        - clientToken: [download]
+      responses:
+        "204":
+          description: Cancelled
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+  /api/v1/downloads/{job}/file:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/User"
+    get:
+      tags: [jobs]
+      operationId: getDownloadFile
+      summary: The tagged file, relayed as it is produced; nothing is kept on IceTune's disk
+      security:
+        - clientToken: [download]
+      parameters:
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: If-Range
+          in: header
+          required: false
+          description: The ETag of an earlier response; when the file has changed since, the whole file is sent (200).
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Audio"
+        "206":
+          $ref: "#/components/responses/Audio"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/JobExpired"
+        "416":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+        "502":
+          $ref: "#/components/responses/SourceFailed"
+  /api/v1/downloads/{job}/confirm:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/User"
+    post:
+      tags: [jobs]
+      operationId: confirmDownload
+      summary: Confirm the file was saved, which adds it to the client's holdings; the cap already counted it when audio was sent
+      security:
+        - clientToken: [download]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SaveConfirmation"
+      responses:
+        "204":
+          description: Recorded in this client's holdings list
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "410":
+          $ref: "#/components/responses/JobExpired"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+
+  /api/v1/recordings:
+    post:
+      tags: [jobs]
+      operationId: createRecording
+      summary: Record a live station now, or announce a recording that starts later
+      description: Clients keep their own schedules; an announced recording lets IceTune start identifying the station's songs in time.
+      security:
+        - clientToken: [record]
+      parameters:
+        - $ref: "#/components/parameters/User"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecordingRequest"
+      responses:
+        "202":
+          $ref: "#/components/responses/JobAccepted"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "410":
+          $ref: "#/components/responses/ItemGone"
+        "422":
+          $ref: "#/components/responses/FormatUnavailable"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+  /api/v1/recordings/{job}:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/User"
+    get:
+      tags: [jobs]
+      operationId: getRecording
+      summary: A recording job
+      security:
+        - clientToken: [record]
+      responses:
+        "200":
+          description: The job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferJob"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+    delete:
+      tags: [jobs]
+      operationId: cancelRecording
+      summary: Cancel a recording and discard what was recorded; against a cap it counts only if audio was already sent
+      security:
+        - clientToken: [record]
+      responses:
+        "204":
+          description: Cancelled
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+  /api/v1/recordings/{job}/stop:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/User"
+    post:
+      tags: [jobs]
+      operationId: stopRecording
+      summary: Stop recording now and keep what was recorded; the file then completes and can be confirmed
+      security:
+        - clientToken: [record]
+      responses:
+        "202":
+          description: Stopping; the job moves to ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobRef"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+  /api/v1/recordings/{job}/file:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/User"
+    get:
+      tags: [jobs]
+      operationId: getRecordingFile
+      summary: The recorded audio, relayed live; nothing is kept on IceTune's disk
+      security:
+        - clientToken: [record]
+      responses:
+        "200":
+          $ref: "#/components/responses/Audio"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/JobExpired"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+        "502":
+          $ref: "#/components/responses/SourceFailed"
+  /api/v1/recordings/{job}/confirm:
+    parameters:
+      - $ref: "#/components/parameters/JobId"
+      - $ref: "#/components/parameters/User"
+    post:
+      tags: [jobs]
+      operationId: confirmRecording
+      summary: Confirm the recording was saved
+      security:
+        - clientToken: [record]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SaveConfirmation"
+      responses:
+        "204":
+          description: Recorded in this client's holdings list
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Problem"
+        "410":
+          $ref: "#/components/responses/JobExpired"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+
+components:
+  securitySchemes:
+    clientToken:
+      type: http
+      scheme: bearer
+      description: >-
+        A per-client token the administrator creates on the admin panel; shown once, stored only as a hash. The roles
+        in each operation's security requirement are the token scopes it needs: catalogue, stream, download, record,
+        import. A token without the scope gets 403.
+
+  parameters:
+    ItemId:
+      name: id
+      in: path
+      required: true
+      description: Opaque, URL-safe item id. Never parse it.
+      schema:
+        $ref: "#/components/schemas/ItemId"
+    JobId:
+      name: job
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,64}$"
+    User:
+      name: X-IceTune-User
+      in: header
+      required: false
+      description: >-
+        The user this request is for. Required with a token issued for several users (400 user-required without
+        it); never sent with a single-user token (400 user-not-allowed). User ids are mapped to the client by the
+        administrator (F2); one that isn't mapped gets 403 user-unknown.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._~-]{1,128}$"
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    Cursor:
+      name: cursor
+      in: query
+      description: >-
+        The `next` value of the previous page. A cursor belongs to the token, user and query it was made for; with any
+        other it gets 400 cursor-invalid. Cursors expire; an expired one gets 410 cursor-expired.
+      schema:
+        type: string
+        maxLength: 1024
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: >-
+        A client-chosen key. Repeating a job creation with the same key and body within 24 hours returns the first job
+        instead of making another; the same key with a different body gets 409 idempotency-conflict. Keys belong to
+        the token, user and operation, so another user's equal key is a different key.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9._~-]{8,128}$"
+
+  responses:
+    ItemPage:
+      description: A page of items
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ItemPage"
+    Audio:
+      description: Audio bytes in the format the headers name
+      headers:
+        Content-Type:
+          description: The stream's media type, such as audio/flac
+          schema:
+            type: string
+        X-IceTune-Source-Format:
+          description: The source's format before any conversion, as codec/container/bitrate, such as flac/flac/1411
+          schema:
+            type: string
+        Accept-Ranges:
+          schema:
+            type: string
+        ETag:
+          description: Identifies the exact file behind the stream, for If-Range. Absent on live streams.
+          schema:
+            type: string
+        Cache-Control:
+          description: Always no-store
+          schema:
+            type: string
+        Referrer-Policy:
+          description: Always no-referrer
+          schema:
+            type: string
+      content:
+        audio/*:
+          schema:
+            type: string
+            contentMediaType: application/octet-stream
+    JobAccepted:
+      description: The job was created (or found again by its idempotency key)
+      headers:
+        Location:
+          description: The job's URL
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/JobRef"
+    Problem:
+      description: The request can't be served; the problem document says why
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unauthorized:
+      description: No token, or a token that is unknown or revoked (token-invalid)
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Forbidden:
+      description: >-
+        The token lacks this operation's scope (scope-missing), the user isn't mapped to this client (user-unknown), or
+        the user may not use any connector instance that has the item (instance-forbidden)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: >-
+        IceTune doesn't know this id for this client and user (not-found). Not a statement that something was removed:
+        an item removed for good gets 410 item-gone.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    ItemGone:
+      description: The item was removed for good and won't come back (item-gone); a client may delete its copy of the entry
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    BrowseGone:
+      description: The parent was removed for good (item-gone), or the cursor has expired (cursor-expired); the type says which
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    JobExpired:
+      description: The job has expired (job-expired); create a new one
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    CursorExpired:
+      description: The cursor has expired (cursor-expired); start the listing again
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    FormatUnavailable:
+      description: The requested output format isn't available in this IceTune version or for this source (type format-unavailable)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    InternalError:
+      description: A fault in IceTune itself (internal-error)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    SourceFailed:
+      description: The source behind the item failed and no fallback could serve it (source-failed)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotImplemented:
+      description: Declared in v1 but not built in this IceTune version (not-implemented); see the features in GET /version
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    TooManyRequests:
+      description: This client, or the source behind the item, is over its limit (rate-limited), or the source's cap is used up (cap-reached)
+      headers:
+        Retry-After:
+          description: Seconds to wait
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+
+  schemas:
+    ItemId:
+      type: string
+      pattern: "^[A-Za-z0-9._~-]{1,256}$"
+    Status:
+      type: string
+      x-extensible-enum: [ok, starting, degraded, failed, disabled]
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: "#/components/schemas/Status"
+        checks:
+          description: Only with a valid token. One entry per part (API, connector runner, gateway, each connector instance).
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/Status"
+    Version:
+      type: object
+      required: [version, api, connector_api, features]
+      properties:
+        version:
+          type: string
+          description: IceTune's version, X.Y.Z (the IceSuite companion contract)
+        api:
+          type: string
+          description: This API's version (SemVer)
+        connector_api:
+          type: string
+          description: The connector API version this IceTune serves, MAJOR.MINOR
+        features:
+          description: Operations that work in this version; others answer 501.
+          type: array
+          items:
+            type: string
+            x-extensible-enum: [search, browse, resolve, metadata, art, segments, imports, downloads, recordings, formats]
+    Client:
+      type: object
+      required: [id, name, scopes, users]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+            x-extensible-enum: [catalogue, stream, download, record, import]
+        users:
+          description: single, or multiple (then every user-scoped request names its user in X-IceTune-User).
+          type: string
+          x-extensible-enum: [single, multiple]
+    ConnectorInstance:
+      type: object
+      required: [instance, connector, name, version, capabilities, content, status]
+      properties:
+        instance:
+          type: string
+          description: The instance's id, stable for its lifetime
+        connector:
+          type: string
+          description: The connector's id from its manifest
+        name:
+          type: string
+        version:
+          type: string
+        capabilities:
+          type: array
+          items:
+            type: string
+            x-extensible-enum: [search, browse, resolve, live, download, import]
+        content:
+          type: array
+          items:
+            $ref: "#/components/schemas/ItemKind"
+        status:
+          $ref: "#/components/schemas/Status"
+    ItemKind:
+      type: string
+      x-extensible-enum: [track, album, artist, playlist, station, podcast, episode, folder]
+    Item:
+      type: object
+      required: [id, kind, title, sources]
+      properties:
+        id:
+          $ref: "#/components/schemas/ItemId"
+        aliases:
+          description: >-
+            Ids this item was known by before merges; each keeps resolving to it. Ids and aliases survive a rebuild of
+            IceTune's database.
+          type: array
+          items:
+            $ref: "#/components/schemas/ItemId"
+        split_into:
+          description: Present when the requested id belonged to an item that was split; the parts that took the rest.
+          type: array
+          items:
+            $ref: "#/components/schemas/ItemId"
+        kind:
+          $ref: "#/components/schemas/ItemKind"
+        title:
+          type: string
+        subtitle:
+          type: string
+          description: Artist, show or station tagline, for list rows
+        duration:
+          description: Seconds; null when unknown. Live items also set live to true.
+          type: [number, "null"]
+        live:
+          type: boolean
+          default: false
+        playable:
+          type: boolean
+          description: Whether resolve can be called on it
+        downloadable:
+          type: boolean
+          description: Whether a download job can be started for it (licence, flags and caps allowing)
+        browsable:
+          type: boolean
+          description: Whether it has children to browse
+        art:
+          type: string
+          format: uri-reference
+          description: An image on IceTune, /api/v1/art/{art}; fetched with the client's token (getArt)
+        sources:
+          description: >-
+            Where this item can come from, in the order IceTune would try them for this client. Empty when no source
+            can supply it for now.
+          type: array
+          items:
+            $ref: "#/components/schemas/Source"
+    Source:
+      type: object
+      required: [instance, connector]
+      properties:
+        instance:
+          type: string
+          description: The connector instance id
+        connector:
+          type: string
+        format:
+          $ref: "#/components/schemas/AudioFormat"
+        playable:
+          type: boolean
+        downloadable:
+          type: boolean
+        live:
+          type: boolean
+    ItemPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Item"
+        next:
+          type: [string, "null"]
+          description: Cursor for the next page; null on the last one
+        partial:
+          type: boolean
+          description: True when some connector instances failed or timed out; errors says which
+        errors:
+          type: array
+          items:
+            type: object
+            required: [instance, problem]
+            properties:
+              instance:
+                type: string
+              problem:
+                $ref: "#/components/schemas/Problem"
+    AudioFormat:
+      description: A source's or stream's audio format, as far as it is known.
+      type: object
+      required: [codec]
+      properties:
+        codec:
+          type: string
+          x-extensible-enum: [flac, opus, vorbis, mp3, aac, alac, pcm, other]
+        container:
+          type: string
+          description: Such as flac, ogg, mp4, mpeg, adts, wav
+        bitrate:
+          type: integer
+          description: kbit/s
+        sample_rate:
+          type: integer
+          description: Hz
+        bit_depth:
+          type: integer
+        channels:
+          type: integer
+        lossless:
+          type: boolean
+    OutputFormat:
+      description: >-
+        Formats a client can ask for. original always works. From F2 another format works when one of the item's sources
+        already has it; from F4 IceTune also converts. Anything else gets 422 format-unavailable.
+      type: string
+      enum: [original, flac, opus, mp3, aac]
+      default: original
+    ResolveRequest:
+      type: object
+      properties:
+        format:
+          $ref: "#/components/schemas/OutputFormat"
+        instance:
+          description: Prefer this connector instance's source; IceTune's order otherwise. Runtime fallback arrives in F2.
+          type: string
+    Stream:
+      type: object
+      required: [url, source_format, format, live, expires_at, ends_at]
+      properties:
+        url:
+          type: string
+          format: uri-reference
+          description: The /api/v1/streams/{stream} URL
+        source_format:
+          $ref: "#/components/schemas/AudioFormat"
+        format:
+          $ref: "#/components/schemas/AudioFormat"
+        live:
+          type: boolean
+        duration:
+          type: [number, "null"]
+        instance:
+          type: string
+          description: The connector instance that serves this stream
+        expires_at:
+          type: string
+          format: date-time
+          description: >-
+            When the URL ends if it isn't used from now on. An open response counts as use: the URL never ends from
+            idleness while one is open, and the idle time starts when the last one closes. Idle time is the item's
+            duration, and never less than 30 minutes; 30 minutes for a live stream; no idle limit when the duration
+            is unknown. Never later than ends_at.
+        ends_at:
+          type: string
+          format: date-time
+          description: When the URL ends whatever happens, 24 hours after resolve; an open response is closed then.
+    Metadata:
+      type: object
+      properties:
+        title:
+          type: string
+        artists:
+          type: array
+          items:
+            type: string
+        album:
+          type: string
+        album_artist:
+          type: string
+        track_number:
+          type: integer
+        disc_number:
+          type: integer
+        year:
+          type: integer
+        genres:
+          type: array
+          items:
+            type: string
+        isrc:
+          type: string
+        mbid:
+          description: MusicBrainz ids by entity (recording, release, artist)
+          type: object
+          additionalProperties:
+            type: string
+        license:
+          type: string
+          description: SPDX id or a licence URL, when the source states one
+        art:
+          type: array
+          items:
+            type: object
+            required: [url]
+            properties:
+              url:
+                type: string
+                format: uri-reference
+                description: /api/v1/art/{art}
+              kind:
+                type: string
+                x-extensible-enum: [front, back, artist, station]
+        lyrics:
+          type: object
+          properties:
+            plain:
+              type: string
+            synced:
+              type: string
+              description: LRC
+        sources:
+          description: Where each field came from, such as connector, tags, musicbrainz, lrclib
+          type: object
+          additionalProperties:
+            type: string
+    Segment:
+      type: object
+      required: [start, end, type]
+      properties:
+        start:
+          type: number
+          description: Seconds from the start
+        end:
+          type: number
+        type:
+          type: string
+          x-extensible-enum: [ad, intro, outro, silence, talk]
+        source:
+          type: string
+          description: What marked it
+    DownloadRequest:
+      type: object
+      required: [item]
+      properties:
+        item:
+          $ref: "#/components/schemas/ItemId"
+        format:
+          $ref: "#/components/schemas/OutputFormat"
+        instance:
+          type: string
+          description: Prefer this connector instance's source
+    RecordingRequest:
+      type: object
+      required: [item]
+      properties:
+        item:
+          $ref: "#/components/schemas/ItemId"
+        start:
+          type: string
+          format: date-time
+          description: Now when left out
+        duration:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          description: Seconds; until stopped when left out (IceTune caps it at 24 hours)
+        format:
+          $ref: "#/components/schemas/OutputFormat"
+    SaveConfirmation:
+      type: object
+      required: [bytes, sha256]
+      properties:
+        bytes:
+          type: integer
+          minimum: 0
+        sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+    JobRef:
+      type: object
+      required: [id, url, state]
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+          format: uri-reference
+        state:
+          $ref: "#/components/schemas/JobState"
+    JobState:
+      type: string
+      x-extensible-enum: [queued, running, stopping, ready, done, failed, cancelled]
+    ImportJob:
+      type: object
+      required: [id, state]
+      properties:
+        id:
+          type: string
+        state:
+          $ref: "#/components/schemas/JobState"
+        entries:
+          type: integer
+        matched:
+          type: integer
+        match_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+        playlist:
+          description: The resulting playlist's item id
+          $ref: "#/components/schemas/ItemId"
+        error:
+          $ref: "#/components/schemas/Problem"
+    TransferJob:
+      type: object
+      required: [id, state, item]
+      properties:
+        id:
+          type: string
+        state:
+          $ref: "#/components/schemas/JobState"
+        item:
+          $ref: "#/components/schemas/ItemId"
+        instance:
+          type: string
+          description: The connector instance serving it
+        source_format:
+          $ref: "#/components/schemas/AudioFormat"
+        format:
+          $ref: "#/components/schemas/AudioFormat"
+        bytes:
+          type: integer
+          description: Bytes produced so far
+        size:
+          type: [integer, "null"]
+          description: The final size in bytes, once known
+        sha256:
+          type: [string, "null"]
+          pattern: "^[0-9a-f]{64}$"
+          description: The finished file's SHA-256, once produced; the client confirms against it
+        suggested_path:
+          type: string
+          description: A relative path such as "Artist/Album/01 Title.flac", safe on common file systems
+        license:
+          type: string
+          description: The licence the source states for this file
+        tags:
+          $ref: "#/components/schemas/Metadata"
+        resumable:
+          type: boolean
+          description: Whether the source allows resuming after an interruption
+        file:
+          type: string
+          format: uri-reference
+        confirmed:
+          type: boolean
+        cap:
+          type: string
+          description: >-
+            What this job holds of the source's download cap; absent when the source has none. reserved: no audio sent
+            yet. counted: audio was sent. released: the job ended without sending audio, or the source failed.
+          x-extensible-enum: [reserved, counted, released]
+        expires_at:
+          type: string
+          format: date-time
+          description: When the job ends if it isn't confirmed; set once it is ready
+        error:
+          $ref: "#/components/schemas/Problem"
+    Problem:
+      description: >-
+        RFC 9457 problem details. Every error IceTune sends has one of the types below, spelled exactly so. A type's
+        meaning and spelling never change in v1; new ones may be added, and a client treats an unknown type by its
+        status. They are names, not addresses to open.
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+          x-extensible-enum:
+            - urn:icetune:problem:invalid-request
+            - urn:icetune:problem:user-required
+            - urn:icetune:problem:user-not-allowed
+            - urn:icetune:problem:cursor-invalid
+            - urn:icetune:problem:token-invalid
+            - urn:icetune:problem:scope-missing
+            - urn:icetune:problem:user-unknown
+            - urn:icetune:problem:instance-forbidden
+            - urn:icetune:problem:not-found
+            - urn:icetune:problem:no-source
+            - urn:icetune:problem:idempotency-conflict
+            - urn:icetune:problem:job-state
+            - urn:icetune:problem:confirmation-mismatch
+            - urn:icetune:problem:item-gone
+            - urn:icetune:problem:cursor-expired
+            - urn:icetune:problem:stream-ended
+            - urn:icetune:problem:job-expired
+            - urn:icetune:problem:too-large
+            - urn:icetune:problem:range-invalid
+            - urn:icetune:problem:format-unavailable
+            - urn:icetune:problem:rate-limited
+            - urn:icetune:problem:cap-reached
+            - urn:icetune:problem:internal-error
+            - urn:icetune:problem:not-implemented
+            - urn:icetune:problem:source-failed
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        connector_instance:
+          type: string
+          description: The connector instance involved, when one is
