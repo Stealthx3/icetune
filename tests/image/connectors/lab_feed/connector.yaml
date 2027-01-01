@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Only for tests/image: a connector with the kinds of settings that the fixture provider doesn't have.
+manifest: 0
+id: lab-feed
+name: Test feed
+version: 0.1.0
+summary: Only for tests. It shows how the panel handles secrets and addresses.
+kind: code
+entry: icetune.connectors.lab_feed:LabFeed
+api: "0.1"
+capabilities: [search, resolve]
+content: [track]
+instances: single
+auth: none
+settings:
+  - {key: server, type: url, label: Server, required: true, help: The address of the list.}
+  - {key: key, type: secret, label: Key}
+  - {key: quality, type: choice, label: Quality, choices: [{value: low, label: Low}, {value: high, label: High}]}
+  - {key: count, type: integer, label: Count, default: 5, minimum: 1, maximum: 9}
+  - {key: live, type: boolean, label: Live}
+hosts: []
+open_hosts: {from: [content, "setting:server"], purpose: The list and what it names}
+resources: {memory_mb: 64, cpu: 0.25}
+license: GPL-3.0-or-later
+homepage: https://github.com/Stealthx3/icetune
+author: IceSuite

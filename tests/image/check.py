@@ -123,6 +123,36 @@ def panel(own_token):
                      browser.Firefox)
 
 
+def secret_settings():
+    """The panel's form for secrets, with a connector that only the tests have, mounted beside the built-in ones."""
+    if "CHROMEWEBDRIVER" not in os.environ:
+        return
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "connectors", "lab_feed")
+    mount = f"{here}:/usr/local/lib/python3.13/site-packages/icetune/connectors/lab_feed:ro"
+
+    def update():
+        inside("icetune", """
+from pathlib import Path
+from icetune.api.store import Config
+config = Config(Path("/data"))
+it, = [i for i in config.instances() if i.id == "lab-feed"]
+config.change_instance(it.id, it.name, it.settings | {"former": "f0rmer-value"})""")
+
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
+        file.write("services:\n" + "".join(f"  {name}:\n    volumes: [{json.dumps(mount)}]\n"
+                                           for name in ("icetune", "runner")))
+        file.flush()
+        run(*COMPOSE, "-f", "compose.yaml", "-f", file.name, "up", "-d", "--wait", "--wait-timeout", "90", "--no-build")
+    code = compose("exec", "-T", "icetune", "python", "-m", "icetune", "admin", "code").decode().split("\n\n")[1]
+    address = f"http://127.0.0.1:{os.environ['ICETUNE_ADMIN_PORT']}"
+    browser.test("form for secrets", lambda page: browser.secret_settings(page, address, code.strip(), check, update),
+                 check)
+    log = compose("logs", "--no-color").decode()
+    check("no secret is in the containers' logs", not any(s in log for s in ("hunter2x", "k3y-value", "t0ken-value")))
+    up()
+    until("without the test connector everything is back", "ok")
+
+
 def opened():
     """ICETUNE_ADMIN_ADDRESS with this computer's own address, and with one that it doesn't have."""
     port = os.environ["ICETUNE_ADMIN_PORT"]
@@ -337,6 +367,7 @@ def main():
     ids = playing(token)
     closed()
     panel(token)
+    secret_settings()
     opened()
     content()
 

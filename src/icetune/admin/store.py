@@ -131,6 +131,14 @@ class Admins:
                         (clock(), by, what, about[:200]))
         self.db.execute("DELETE FROM admin_log WHERE n <= (SELECT max(n) FROM admin_log) - ?", (LOG_LINES,))
 
+    def note_again(self, by: str, what: str, id: str):
+        """One line for each session and instance, with their number, so that tries push nothing out of the log."""
+        with self.at_once():
+            before = self.db.execute("DELETE FROM admin_log WHERE who = ? AND what = ? AND (about = ? OR about LIKE ?) "
+                                     "RETURNING about", (by, what, id, f"{id}, % times")).fetchall()
+            count = 1 + sum(int(about.split()[1]) if " " in about else 1 for about, in before)
+            self.note(by, what, f"{id}, {count} times" if before else id)
+
     def note_wrong_code(self):
         """Counted in one place of their own, because anybody can enter them: they push nothing out of the log."""
         self.db.execute("INSERT INTO admin_wrong_codes VALUES (1, 1, ?1, ?1) "

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """An instance's settings, checked against its manifest."""
 import re
-from urllib.parse import urlsplit
+from dataclasses import dataclass
+from urllib.parse import unquote, unquote_plus, urlsplit
 
 from icetune.manifest import Manifest, forbidden
 
@@ -57,9 +58,126 @@ def wrong(setting, value):
             fine = fine and not re.search(r"\s", value)
         except ValueError:
             fine = False
+        if fine and HIDDEN in unquote(value):
+            return f"holds “{HIDDEN}”, which stands for a hidden part. Enter the whole address"
         return None if fine else "must be an http or https address"
     return None
 
 
-def secrets(manifest: Manifest, values: dict) -> list[str]:
-    return [values[s["key"]] for s in manifest.data.get("settings", []) if s["type"] == "secret" and s["key"] in values]
+# Names of query parameters whose value is a secret for certain.
+NAMED = re.compile(r"pass(word|wd|phrase)?|pwd|pw|jwt|(.*[_-])?(key|secret|sig|signature|auth|session|sid)|api_?key|"
+                   r".*(token|password|secret)", re.IGNORECASE)
+UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+SHORT = 6  # anything shorter that only might be a secret would take ordinary words out of the log
+FILE = re.compile(r"\.(m3u8?|mp[234]|m4[abp])", re.IGNORECASE)  # ends with a digit in them, which say nothing
+HIDDEN = "…"
+
+
+@dataclass(frozen=True)
+class Address:
+    """A `url` setting taken apart: how it may be shown, what in it is a secret for certain, and what might be one. Each
+    stands there decoded and, if that differs, as it was written."""
+
+    shown: str
+    certain: tuple[str, ...] = ()
+    possible: tuple[str, ...] = ()
+
+
+def address(url: str) -> Address:
+    """Hides the user name and password, every value in the query, and parts of the path that look random. Nobody can
+    tell for sure which of them is a key, and hiding one too many does no harm."""
+    try:
+        parts = urlsplit(url)
+        user, password = parts.username or "", parts.password or ""
+    except ValueError:
+        return Address(HIDDEN, (url,))
+    certain, possible = [], []
+
+    def note(found, text, read=unquote, least=1):
+        found += [form for form in dict.fromkeys((read(text), text)) if len(form) >= least]
+
+    login, _, host = parts.netloc.rpartition("@")
+    if password:
+        note(certain, password)
+        note(certain, f"{user}:{password}")  # as in an Authorization header
+        note(possible, user, least=SHORT)
+    elif user:
+        note(certain, user)
+    path = []
+    for piece in parts.path.split("/"):
+        if random(unquote(piece)):
+            note(possible, piece, least=SHORT)
+            piece = HIDDEN
+        path.append(piece)
+    query = []
+    for pair in filter(None, parts.query.split("&")):
+        name, equals, value = pair.partition("=")
+        if equals:
+            named = NAMED.fullmatch(unquote_plus(name))
+            sure = named and len(value) >= 8 and random(unquote_plus(value))  # not sort_key=artist
+            note(certain if sure else possible, value, unquote_plus, 1 if named else SHORT)
+            query.append(f"{name}={HIDDEN if value else ''}")
+        else:
+            note(possible, pair, unquote_plus, SHORT)
+            query.append(HIDDEN)
+    note(possible, parts.fragment, least=SHORT)
+    shown = (f"{parts.scheme}://{f'{HIDDEN}@' if login else ''}{host}{'/'.join(path)}"
+             + (f"?{'&'.join(query)}" if query else "") + (f"#{HIDDEN}" if parts.fragment else ""))
+    return Address(shown, tuple(certain), tuple(possible))
+
+
+def random(piece: str) -> bool:
+    """Whether it may be a key. Rather once too often: the address works all the same, and is only shown without it."""
+    if UUID.search(piece):
+        return True
+    runs = re.findall("[A-Za-z0-9]+", FILE.sub("", piece))
+    mixed = [run for run in runs if re.search("[0-9]", run) and re.search("[A-Za-z]", run)]
+    return len(mixed) > 1 or any(len(run) >= SHORT for run in mixed) or any(
+        len(run) >= 16 or len(run) >= 8 and (run.isdigit() or re.search("[a-z][A-Z]", run)) for run in runs)
+
+
+def hidden(manifest: Manifest, values: dict) -> dict[str, str | None]:
+    """The settings that are never shown again, each with what may be shown instead, if anything. One that the manifest
+    doesn't know, as after an update that renamed it, may have been a secret."""
+    found = dict.fromkeys(old(manifest, values))
+    for setting in manifest.data.get("settings", []):
+        key, value = setting["key"], values.get(setting["key"])
+        if setting["type"] == "secret" and key in values:
+            found[key] = None
+        elif setting["type"] == "url" and isinstance(value, str) and value != setting.get("default"):
+            address_ = address(value)
+            if address_.certain or address_.possible or HIDDEN in address_.shown:
+                found[key] = address_.shown
+    return found
+
+
+def old(manifest: Manifest, values: dict) -> list[str]:
+    """Settings that are kept although this version of the connector has none of that name."""
+    return sorted(set(values) - {s["key"] for s in manifest.data.get("settings", [])})
+
+
+def secrets(manifest: Manifest, values: dict, possible: bool = False) -> list[str]:
+    """What is secret in the settings; with `possible`, also what might be. The first must never be in an address that
+    a connector returns. The second only stays out of logs and messages: an ordinary word mustn't stop a song."""
+    found = []
+    for key, shown in hidden(manifest, values).items():
+        if shown is None:
+            found.append(str(values[key]))
+        else:
+            parts = address(values[key])
+            found += parts.certain + (parts.possible if possible else ())
+    return list(dict.fromkeys(found))
+
+
+def moved(manifest: Manifest, before: dict, after: dict, entered=()) -> list[str]:
+    """The labels of settings that could now send kept secrets to another place. Any change of an address counts,
+    because one host can have pages of many people. A hidden address counts whenever it is `entered`, even if it is the
+    same: the answer would otherwise say whether a guess was right. Where the manifest declares a whole domain, other
+    settings may name the host in it, and nothing says which."""
+    kinds = {"url"}
+    if any(h.host.startswith("*.") for h in manifest.hosts):
+        kinds |= {"string", "choice", "integer"}
+    secret = hidden(manifest, before)
+    return [s.get("label", s["key"]) for s in manifest.data.get("settings", []) if s["type"] in kinds and (
+        s["key"] in secret and s["key"] in entered
+        or after.get(s["key"], s.get("default")) not in (before.get(s["key"], s.get("default")), None))]

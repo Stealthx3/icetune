@@ -146,6 +146,18 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   are a list of objects — _why:_ apps must not clear tags they have, and a plain text can't get an id later
 - **2027-01-01** · decision · session (owner may veto) · The connector API stays at 0.1 although `Metadata` changed —
   _why:_ nobody has written a connector for it yet, and IceTune itself isn't released
+- **2027-01-01** · decision · session (owner may veto) · When any address in a connector's settings changes, even only its
+  path, all its stored secrets have to be entered again — _why:_ one host can have pages of many people, and nothing says
+  which secret goes to which address
+- **2027-01-01** · decision · session (owner may veto) · In a `url` setting, the user name and password, every value in the
+  query and random-looking parts of the path are hidden. Only certain secrets among them make IceTune refuse an address that a
+  connector returns — _why:_ nobody can tell a key from a word for sure; hiding too much is harmless, refusing too much
+  would stop songs
+- **2027-01-01** · decision · coordinating session (owner may veto) · A hidden address that is entered again asks for the
+  secrets even if it is the same, and a shortened one with “…” is refused — _why:_ the answer would otherwise tell whether a
+  guess was right, and a copied “Set now” would replace the real password
+- **2027-01-01** · decision · coordinating session (owner may veto) · A value in an address's query makes IceTune refuse a
+  returned address only if its name and its look say that it is a secret — _why:_ `sort_key=artist` would stop songs
 - **2027-01-01** · decision · coordinating session (owner may veto) · Connectors get no proxy port. They ask over their
   channel, IceTune makes the request, and the system-call filter refuses every socket. This changes the accepted plan, which
   had a port on the runner's loopback and a token for each connector — _why:_ the channel already says who asks, IceTune can
