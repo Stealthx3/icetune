@@ -111,3 +111,7 @@ say so. Python's `subprocess`, `multiprocessing` and process pools fail with a p
   IceTune would need Docker's socket to start them. It stays the fallback if this proof ever fails.
 - **An internal Docker network** between runner and IceTune, as in the spike: the admin port and the Docker host's
   bridge address stay reachable unless each is closed separately, and older Docker versions pass DNS queries on.
+- **A runner without its three rights.** Either all connectors share one user id, and then each can read the others'
+  memory and secrets; or each gets a user namespace, for which Docker's system-call filter would have to be opened and
+  some distributions' settings changed. Both are weaker than three rights that Docker gives every container anyway, held
+  by one small process.

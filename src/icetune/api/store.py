@@ -13,7 +13,9 @@ from pathlib import Path
 SCOPES = ("catalogue", "stream", "download", "record", "import")
 
 
-VERSION = 1  # of both files' tables; raise it with every change that an older IceTune couldn't work with
+# The version of both files' tables. Raise it with every change that an older IceTune couldn't work with, and only
+# together with code in `connect` that changes existing tables first: as it is, an old file would only get the number.
+VERSION = 1
 
 
 class NewerFile(Exception):

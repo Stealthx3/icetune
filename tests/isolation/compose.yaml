@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# The runner's isolation test: the runner as F1 will ship it, a stand-in for IceTune, and an ordinary container for
-# the positive control. Secrets are dummies.
+# The runner's isolation test: the runner as compose.yaml ships it (tests/test_compose.py compares them), a stand-in for
+# IceTune, and an ordinary container for the positive control. Secrets are dummies.
 name: icetune-isolation
 x-common: &common
-  image: python:3.13-slim
+  image: ${PYTHON_IMAGE:?run.sh sets it}
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]

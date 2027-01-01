@@ -14,7 +14,7 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [x] Spike: built-in code connectors run in the connector runner (31 Dec, `spike/connector-runner/README.md`)
 - [x] Connector launcher and its isolation test: a user id per connector, no network, only the gateway in reach, and
       a positive control for every refusal (`docs/RUNNER.md`, `tests/isolation`)
-- [ ] IceTune Docker image: Python, read-only root filesystem; a third-party notice, with the licence text of the
+- [x] IceTune Docker image (`docs/IMAGE.md`): Python, read-only root filesystem; a third-party notice, with the licence text of the
       Public Suffix List package (MPL-2.0) and where its source is. Each release raises that package
 - [x] Client API, OpenAPI, versioned in the URL (`/api/v1`): search, resolve, import, metadata, segments, downloads and
       recordings; the source format on every stream. Import, segments, downloads and recordings answer 501 until F3 and
@@ -49,7 +49,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Before audio is served to several people: read and write the databases outside the event loop, so that a slow disk
       or a lock doesn't stall the sound
 - [ ] Request limits for each client, with artwork and searches at once (an image request holds up to 10 MB, and 32 slow
-      searches fill a connector), and a limit on the register's size
+      searches fill a connector), and a limit on the register's size. Once it has one, an id that a list still holds
+      and the register no longer does makes that list `partial`
 - [ ] An instance id that is used again for another connector must not make old item ids point to that one
 - [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media
       player; a failing source falls back to the next

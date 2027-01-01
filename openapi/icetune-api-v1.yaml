@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# IceTune client API v1: revision 6 (1 Jan 2027). Why it is cut this way: docs/proposals/client-api-v1.md
+# IceTune client API v1: revision 7 (1 Jan 2027). Why it is cut this way: docs/proposals/client-api-v1.md
 openapi: 3.1.1
 info:
   title: IceTune client API
-  version: 1.0.0-draft.6
+  version: 1.0.0-draft.7
   summary: "One API for every IceTune client: search, browse, resolve, metadata, segments, imports, downloads and recordings."
   description: |
     Every client (IceTune-Jellyfin first) gets its own token from the administrator and sends it as
@@ -31,6 +31,7 @@ info:
     - Any operation under /api/v1 may answer 429. Without a `Retry-After`, wait longer each time.
     - IceTune ignores query parameters and body fields it doesn't know. It refuses a known one that is sent twice or
       doesn't fit (400 `invalid-request`).
+    - A malformed HTTP request, and an `Expect` header other than `100-continue`, get 400 `invalid-request`.
     - `HEAD` works wherever `GET` does and returns the same headers. Any other method the path doesn't have gets 405
       `method-not-allowed`.
     - The token goes into the `Authorization` header only, never into an address. IceTune sends no CORS headers, so a
@@ -439,8 +440,9 @@ paths:
         source fails later, the request fails with 502 and the client resolves again. Responses carry `ETag` (not on
         live streams), `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; IceTune redacts the capability
         in its logs. Live streams ignore Range. A restart of IceTune ends every stream URL, and an id it doesn't know
-        gets 410 stream-ended like one that has ended. At most 4 responses may be open for one URL; another gets 429
-        rate-limited. HEAD doesn't count as use and doesn't open the source. The first byte comes within 25 seconds,
+        gets 410 stream-ended like one that has ended. At most 4 responses may be open for one URL and 32 for one
+        client; another gets 429 rate-limited. At the client's limit, IceTune first ends the response whose listener has
+        taken nothing for longest, if that is at least a minute. HEAD doesn't count as use and doesn't open the source. The first byte comes within 25 seconds,
         or the request fails with 502; a live stream that then falls silent for 30 seconds ends.
       security:
         - {}

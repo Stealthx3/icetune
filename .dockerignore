@@ -1,0 +1,8 @@
+*
+!LICENSE
+!licenses
+!requirements.txt
+!schema
+!scripts/notices.py
+!src
+**/__pycache__

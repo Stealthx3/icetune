@@ -645,6 +645,9 @@ def test_an_older_icetune_leaves_newer_files_alone(tmp_path, monkeypatch):
             kept(tmp_path)
     with pytest.raises(SystemExit, match="newer version"):
         command.main(["client", "list"])
+    monkeypatch.setenv("ICETUNE_DATA", str(tmp_path / "missing"))
+    with pytest.raises(SystemExit, match="wrong setting: the data folder"):
+        command.main([])
 
 
 def test_ids_survive_a_restart(tmp_path):
@@ -833,17 +836,41 @@ def test_a_client_s_open_responses_have_a_total(lab, monkeypatch):
 
     async def test(it):
         shelf = await it.shelf("one", "a")
-        shelf.streams["a"] = sdk.Stream(sdk.Held(), sdk.Format("mp3"), live=True)
+        with open(it.folder / "extensions/shelf/long.wav", "wb") as file:
+            file.truncate(40_000_000)  # more than the sockets between here and there take in
+        shelf.streams["a"] = sdk.Stream(sdk.File("long.wav"), sdk.Format("pcm", "wav"), duration=9)
         path = f"/api/v1/items/{await it.first()}/resolve"
         urls = [(await it.good(path, "POST"))["url"] for _ in range(3)]
         responses = [await it.http.get(url) for url in urls[:2] for _ in range(3)]
         assert [r.status for r in responses] == [200] * 6
-        assert await it.problem(urls[2], token="") == "rate-limited"
+        mine = it.api.streams.open_of[it.client.id]
+        await until(lambda: len(mine) == 6 and all(r.waiting for r in mine))
+        assert await it.problem(urls[2], token="") == "rate-limited"  # none has waited for long
+
         _, other = it.config.add_client("Other", ["stream"])
-        url = (await it.good(path, "POST", token=other))["url"]
-        for response in [*responses, await it.http.get(url)]:
-            assert response.status == 200
-            response.close()
+        theirs = await it.http.get((await it.good(path, "POST", token=other))["url"])
+        assert theirs.status == 200
+        theirs.close()
+
+        responses.pop().close()
+        await until(lambda: len(mine) == 5)
+        responses.append(await it.http.get(urls[2]))  # a closed one frees its place
+        assert responses[-1].status == 200
+        await until(lambda: len(mine) == 6 and all(r.waiting for r in mine))
+
+        monkeypatch.setattr(streams, "STALLED", 0)
+        longest = min(mine, key=lambda r: r.waiting)
+        responses.append(await it.http.get(urls[2]))
+        assert responses[-1].status == 200 and len(mine) == 6 and longest not in mine
+
+        async def whole(response):
+            try:
+                return len(await response.read()) == 40_000_000
+            except ClientError:
+                return False
+
+        assert sorted([await whole(r) for r in responses]) == [False] + [True] * 6
+        await until(lambda: not mine and not any(e.open for e in it.api.streams.entries.values()))
 
     lab(test)
 
