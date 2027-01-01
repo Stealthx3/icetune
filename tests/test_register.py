@@ -149,6 +149,11 @@ def test_the_sizes_are_right(small):
     check()
 
 
+def test_wrong_sizes_do_not_keep_it_busy_for_ever(small):
+    small.db.execute("INSERT INTO sizes VALUES ('ghost', 0, 1000, 1000)")
+    assert small.over() and not small.make_room()
+
+
 def test_its_bytes_have_a_limit_too(tmp_path, monkeypatch):
     """Otherwise a connector could fill the disk with few entries."""
     monkeypatch.setattr(store, "MAX_BYTES", 400_000)
@@ -522,6 +527,51 @@ def test_a_broken_off_copy_does_not_count(tmp_path):
     assert version(tmp_path / "register.db.version-2")[0] == 2 and not list(tmp_path.glob("*.new*"))
     config.close()
     register.close()
+
+
+def test_what_a_broken_off_copy_left_makes_room_first(tmp_path, monkeypatch):
+    """It can be as large as the register. On a tight disk every later try would fail because of it."""
+    version_2(tmp_path)
+    files = [tmp_path / name for name in ("config.db", "register.db")]
+    room = store.ROOM * sum(path.stat().st_size for path in files)
+    left = [tmp_path / f"register.db.version-2.new{more}" for more in ("", "-journal", "-wal")]
+    for path in left:
+        path.write_bytes(bytes(files[1].stat().st_size))
+    usage = namedtuple("usage", "total used free")
+
+    def disk(_):
+        free = room - sum(path.stat().st_size for path in left if path.exists())
+        return usage(10**9, 10**9 - free, free)
+
+    monkeypatch.setattr(shutil, "disk_usage", disk)
+    config, register = opened(tmp_path)
+    assert not any(path.exists() for path in left)
+    db = sqlite3.connect(tmp_path / "register.db.version-2")
+    assert db.execute("SELECT count(*) FROM items").fetchone()[0] == 2
+    db.close()
+    config.close()
+    register.close()
+
+
+@pytest.mark.parametrize("link", ["symlink_to", "hardlink_to"])
+def test_a_link_to_the_database_is_no_copy(tmp_path, link):
+    version_2(tmp_path)
+    getattr(tmp_path / "register.db.version-2", link)(tmp_path / "register.db")
+    config, register = opened(tmp_path)
+    assert version(tmp_path / "register.db.version-2")[0] == 2 and version(tmp_path / "register.db")[0] == 3
+    config.close()
+    register.close()
+
+
+def test_files_that_somebody_else_holds(tmp_path, monkeypatch):
+    version_2(tmp_path)
+    connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda path, **more: connect(path, **more | {"timeout": 0.05}))
+    other = connect(tmp_path / "config.db", autocommit=True)
+    other.execute("BEGIN IMMEDIATE")
+    with pytest.raises(DataError, match="another process is using config.db. Not changed: config.db, register.db"):
+        Config(tmp_path)
+    other.close()
 
 
 def test_a_change_that_fails_is_tried_less_and_less_often(tmp_path, monkeypatch, caplog):
