@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The runner's isolation test: the runner as F1 will ship it, a stand-in for IceTune, and an ordinary container for
+# the positive control. Secrets are dummies.
+name: icetune-isolation
+x-common: &common
+  image: python:3.13-slim
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  working_dir: /work
+  environment: &env
+    PYTHONDONTWRITEBYTECODE: "1"
+    PYTHONPATH: /work/src
+
+services:
+  runner:
+    <<: *common
+    command: ["python", "-m", "icetune.runner.launcher"]
+    user: "0:0"
+    cap_add: [KILL, SETGID, SETUID]
+    network_mode: none
+    environment:
+      <<: *env
+      ICETUNE_USER: "10001:10001"
+    tmpfs: ["/scratch:size=64m,nr_inodes=4096,nosuid,nodev,noexec"]
+    volumes: ["../..:/work:ro", "control:/run/icetune"]
+    mem_limit: 512m  # room for four connectors at the default 128 MB
+    memswap_limit: 512m
+    pids_limit: 1100  # 32 slots of 32 threads each
+    cpus: 1.0
+
+  icetune:
+    <<: *common
+    command: ["python", "tests/isolation/icetune_stub.py"]
+    user: "10001:10001"
+    networks: [app]
+    tmpfs: ["/extensions:size=8m,uid=10001"]
+    volumes: ["../..:/work:ro", "control:/run/icetune:ro"]
+
+  control:
+    <<: *common
+    profiles: [control]
+    user: "10003:10003"
+    networks: [app]
+    tmpfs: ["/tmp:size=16m"]
+    volumes: ["../..:/work:ro"]
+
+networks:
+  app:
+    enable_ipv6: true
+    ipam:
+      config: [{subnet: "fd00:1ce::/64"}]
+
+volumes:
+  control:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,mode=0755"}
