@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The reference set-up: IceTune and its connector runner, both from one image. Nothing is published yet, so build it
+# first: docker compose build
+name: icetune
+x-common: &common
+  image: ${ICETUNE_IMAGE:-icetune:local}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+services:
+  icetune:
+    <<: *common
+    build: .
+    ports: ["127.0.0.1:${ICETUNE_PORT:-8740}:8740"]  # this computer only; see docs/IMAGE.md before opening it
+    volumes: ["data:/data", "extensions:/extensions", "control:/run/icetune:ro"]
+    tmpfs: ["/tmp:size=16m,nosuid,nodev,noexec"]
+    mem_limit: 512m
+    pids_limit: 200
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8740/health', timeout=5)"]
+      interval: 30s
+      start_period: 30s
+      start_interval: 1s
+
+  # Connectors run here, without any network. The runner refuses to start if one of these settings is missing.
+  runner:
+    <<: *common
+    command: ["python", "-m", "icetune.runner.launcher"]
+    user: "0:0"
+    cap_add: [KILL, SETGID, SETUID]
+    network_mode: none
+    environment: {ICETUNE_USER: "10001:10001"}
+    volumes: ["control:/run/icetune"]
+    tmpfs: ["/scratch:size=64m,nr_inodes=4096,nosuid,nodev,noexec"]
+    mem_limit: 512m  # decides how many connectors fit: 96 MB are held back, and one takes 128 MB by default
+    memswap_limit: 512m
+    pids_limit: 1100  # 32 connectors of 32 threads each
+    cpus: 1.0
+
+volumes:
+  data:        # clients, connector instances and every item id ever given out: back this up
+  extensions:  # files for connectors, each in a folder of its own
+  control:
+    driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,mode=0755"}
