@@ -51,11 +51,15 @@ MAX_PICTURES, PICTURES = 4, 2  # at once: for IceTune, and for one instance
 
 OWN_EVERY, OWN_RETRY = 300, 30  # seconds until the home's name is looked up again, and after a failure
 UNREACHABLE = "the address can't be reached"
-CUT_OFF = "IceTune can't use the network until its administrator has put a setting right; the panel says which"
+CUT_OFF = "IceTune can't use the network until its administrator has looked at the panel"
 UNKNOWN = ("IceTune doesn't know your home's public address. A hostile source could make it open what your router "
            "shows there, such as its own sign-in page or a forwarded port. {} (docs/EGRESS.md). If the address changes "
            "and has no name, this stays possible; then make sure that your router shows nothing there.")
 UNSET = UNKNOWN.format("Put that address, or a DynDNS name that leads to it, into ICETUNE_OWN_NETWORKS")
+# A range that holds one of these and more is a typing mistake, such as /8 for /12: it would block much of the internet.
+LOCAL = [ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",  # pii-scan: allow (everybody's private ranges)
+    "127.0.0.0/8", "169.254.0.0/16")]  # pii-scan: allow (everybody's)
 WRONG = "wrong setting: ICETUNE_OWN_NETWORKS: must be {}. Until it is right, connectors reach nothing."
 
 
@@ -152,7 +156,8 @@ class Own:
     def __init__(self, networks=(), names=(), problem: str | None = None, ask=lookup, connected=interfaces):
         self.networks, self.names, self.problem = list(networks), list(names), problem
         self.ask, self.connected = ask, connected
-        self.found = {}  # name: its addresses, the ones before, too
+        self.found, self.at = {}, {}  # of each name: its addresses, and the ones before; when it was looked up
+        self.failing = set()
         self.near, self.next, self.unread = [], 0.0, None
         self.places, self.lock = asyncio.Semaphore(LOOKUPS), asyncio.Lock()
 
@@ -161,7 +166,12 @@ class Own:
         networks, names = [], []
         for part in env.get("ICETUNE_OWN_NETWORKS", "").replace(",", " ").split():
             try:
-                networks.append(ipaddress.ip_network(part, strict=False))
+                network = ipaddress.ip_network(part, strict=False)
+                networks.append(network)
+                if network.version == 4 and network.prefixlen and any(
+                        local != network and local.subnet_of(network) for local in LOCAL):
+                    return cls(problem=WRONG.format(f"your own networks, but {part} holds private addresses and public "
+                                                    "ones. Its size may be a typing mistake"), **more)
             except ValueError:
                 if not urls.NAME.fullmatch(part.lower()):
                     return cls(problem=WRONG.format("addresses, networks or host names, separated by commas"), **more)
@@ -180,25 +190,39 @@ class Own:
                     "nothing.")
         return None
 
+    def home(self) -> list[dict]:
+        """The public IPv4 addresses that are taken for the home's. IceTune can't notice an old or wrong one, but a
+        person can."""
+        shown = [{"address": str(address), "name": name, "at": self.at[name]} for name, (now, _) in self.found.items()
+                 for address in sorted(now, key=str) if address.version == 4 and urls.public(address)]
+        return shown + [{"address": str(network).removesuffix("/32"), "name": None, "at": None}
+                        for network in self.networks if network.version == 4 and urls.public(network.network_address)]
+
     def warning(self) -> str | None:
         """For the administrator: that, or why the home isn't protected yet. Only a public IPv4 address protects it."""
         if why := self.cut_off():
             return why
-        led = {name: self.found[name][0] for name in self.names if name in self.found}
-        if (any(network.version == 4 and urls.public(network.network_address) for network in self.networks)
-                or any(urls.public(address) for addresses in led.values() for address in addresses)):
+        if self.home():
             return None
+        led = {name: self.found[name][0] for name in self.names if name in self.found}
         if not self.networks and not self.names:
             return UNSET
         for name in self.names:
             if name not in led:
-                return UNKNOWN.format(f"It hasn't looked up {name} yet, and does so with the first request")
+                return UNKNOWN.format(f"It hasn't looked up {name} yet, which takes a few seconds after a start")
             return UNKNOWN.format(
                 f"ICETUNE_OWN_NETWORKS has no public IPv4 address: {name} leads to {', '.join(map(str, led[name]))}. "
                 "Your own name server may answer that only at home; add the public address, or a name that it doesn't "
                 "know")
         return UNKNOWN.format("ICETUNE_OWN_NETWORKS has no public IPv4 address. Add yours, or a DynDNS name that leads "
                               "to it")
+
+    async def keep(self):
+        """Look the names up from the start on, and again and again, so that no request finds them missing."""
+        while self.names and not self.problem:
+            with contextlib.suppress(GatewayError):
+                await self.refresh()
+            await asyncio.sleep(max(self.next - time.monotonic(), 0) or OWN_RETRY)
 
     async def refresh(self):
         """Before every request. Raises GatewayError while it isn't known what must not be reached."""
@@ -217,13 +241,16 @@ class Own:
                 failed = False
                 for name, answer in zip(self.names, answers, strict=True):
                     if isinstance(answer, OSError):
-                        logger.warning("ICETUNE_OWN_NETWORKS: %s", answer.strerror)
+                        if name not in self.failing:
+                            logger.warning("ICETUNE_OWN_NETWORKS: %s", answer.strerror)
+                        self.failing.add(name)
                         failed = True
                     elif isinstance(answer, BaseException):
                         raise answer
                     else:
                         new = {ipaddress.ip_address(a) for a in answer}
-                        self.found[name] = (new, self.found.get(name, (new,))[0])
+                        self.found[name], self.at[name] = (new, self.found.get(name, (new,))[0]), time.time()
+                        self.failing.discard(name)
                 self.next = time.monotonic() + (OWN_RETRY if failed else OWN_EVERY)
         if missing := [name for name in self.names if name not in self.found]:
             raise GatewayError(f"ICETUNE_OWN_NETWORKS: {missing[0]} has no address yet", CUT_OFF)

@@ -140,6 +140,7 @@ async function refresh(poll = false) {
   $("warning").hidden = !state.warning;
   $("network").textContent = state.network || "";
   $("network").hidden = !state.network;
+  showHome(state.home);
   $("runner").hidden = state.runner === "ok";
   part("scopes", state.scopes, showScopes);
   part("clients", state.clients, showClients);
@@ -147,6 +148,14 @@ async function refresh(poll = false) {
   part("instance-form", [state.connectors, state.instances.map((it) => it.connector)], showAdding);
   part("sessions", state.sessions.map(({ used, ...rest }) => rest), () => showSessions(state.sessions));
   part("log", state.log, showLog);
+}
+
+// The addresses that connectors never reach because they are taken for the home's.
+function showHome(home) {
+  const from = (it) => (it.name ? ` (${it.name}, looked up ${when(it.at)})` : "");
+  $("home").textContent = home.length ? `Taken for your home's public address: ${
+    home.map((it) => it.address + from(it)).join(", ")}. If that isn't yours any more, correct ICETUNE_OWN_NETWORKS.` : "";
+  $("home").hidden = !home.length;
 }
 
 // Draws a part again only when it changed, and never under a form that someone has open.
