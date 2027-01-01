@@ -693,6 +693,9 @@ def test_a_connector_s_question(run, caplog):  # noqa: F811
             if at.path == "/none":
                 raise GatewayError(f"{PRIVATE} must not be reached; s3cret-token")
 
+            if at.path == "/fault":
+                raise ZeroDivisionError("s3cret-token")
+
             class Body:
                 async def iter_chunked(self, _):
                     for _ in range(6):
@@ -709,9 +712,12 @@ def test_a_connector_s_question(run, caplog):  # noqa: F811
         with pytest.raises(CallError) as caught:
             await it.search("fetch nothing there", [], 5)
         assert str(caught.value) == UNREACHABLE and it.starts == 1
+        with pytest.raises(CallError, match=UNREACHABLE):
+            await it.search("fetch a fault", [], 5)
 
     run(test)
     assert f"a request failed: {PRIVATE} must not be reached; [secret]" in caplog.text
+    assert "a fault in IceTune: ZeroDivisionError: [secret]" in caplog.text
 
 
 def test_only_the_gateway_opens_connections():

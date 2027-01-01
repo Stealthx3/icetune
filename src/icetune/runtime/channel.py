@@ -8,7 +8,7 @@ import itertools
 
 from icetune.runner import wire
 from icetune.runtime.files import FileError, Folder
-from icetune.runtime.gateway import GatewayError
+from icetune.runtime.gateway import UNREACHABLE, GatewayError
 
 KINDS = {"failed", "not-found", "gone", "no-source", "rate-limited"}
 MAX_CALLS = 32
@@ -172,6 +172,9 @@ class Channel:
         except GatewayError as err:
             self.log(f"a request failed: {err.reason}")
             return {"error": str(err)}
+        except Exception as err:  # without any answer, the connector would wait for good
+            self.log(f"a request failed: a fault in IceTune: {type(err).__name__}: {err}")
+            return {"error": UNREACHABLE}
 
     async def _answer(self, number, what, args):
         if what == "fetch" and self.fetch:

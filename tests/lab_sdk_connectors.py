@@ -92,6 +92,8 @@ class Odd(sdk.Connector):
                 await self.context.fetch("https://radio.example.com/")
             case "fetch nothing there":
                 await self.context.fetch("https://api.example.org/none")
+            case "fetch a fault":
+                await self.context.fetch("https://api.example.org/fault")
             case "many fetches":
                 answers = await asyncio.gather(*(self.context.fetch("https://api.example.org/a") for _ in range(20)))
                 return sdk.Page([sdk.Item("x", "track", str(sum(len(a.body) for a in answers)))])
