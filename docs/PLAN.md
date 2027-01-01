@@ -24,9 +24,10 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       import; the last two get their operations in F4 and F3)
 - [x] Fixture provider as the first connector (local test files with known tags)
 - [x] Minimal admin panel: apps' tokens, connector instances and their state
-- [ ] Test player
+- [x] Test player
 - [ ] CI that builds the image; test builds to the IceSuite test repository, release images to GitHub Container
-      Registry (needs the GitHub repository)
+      Registry (needs the GitHub repository). The release step itself refuses an image whose notice says `unknown`, and
+      takes files only from a `release-files` run started by hand on the release commit (rules from `docs/IMAGE.md`)
 - [ ] Exit check: the container starts from its image, and the test player connects with its token and lists fixture
       items
 

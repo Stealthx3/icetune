@@ -50,5 +50,5 @@ Candidates to watch: an F1 exit-check script that starts the image and drives th
 
 ## Handoff
 Merged: the manifest, the connector runner and runtime with the fixture provider, and the client API (contract and
-server) and the container image. The admin panel (`docs/ADMIN.md`) is in review. Next, each as its own pull request: the
-test player, then F1's exit check. The coordinating session gives the word for F2.
+server), the container image and the admin panel (`docs/ADMIN.md`). The test player (`/player`) is in review. Next: F1's
+exit check. The coordinating session gives the word for F2.
