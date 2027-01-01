@@ -32,7 +32,7 @@ from icetune.api import store
 done = store.Progress.done
 def hold(self, at, total):
     done(self, at, total)
-    if at > total // 2:
+    if self.step.startswith("changing") and at > total // 2:
         time.sleep(600)
 store.Progress.done = hold
 runpy.run_module("icetune", run_name="__main__")
