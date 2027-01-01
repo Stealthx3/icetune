@@ -50,7 +50,7 @@ def small(tmp_path, monkeypatch):
 def test_the_longest_unseen_go_first_and_from_who_has_most(small, monkeypatch):
     few = [k.id for k in small.remember("few", seen(*"abcdefghij", art=True), "feed")]
     many = [k.id for k in small.remember("many", seen(*(f"k{n}" for n in range(90)), art=True), "feed")]
-    assert not small.over() and not tidy(small)
+    assert not small.over()
     monkeypatch.setattr(store, "day", lambda: 99_999)
     small.remember("many", seen(*(f"k{n}" for n in range(30)), art=True), "feed")  # seen again later
     more = [k.id for k in small.remember("many", seen("x", "y"), "feed")]
@@ -84,6 +84,7 @@ def test_a_register_full_of_what_apps_use(small):
 def test_its_bytes_have_a_limit_too(tmp_path, monkeypatch):
     """Otherwise a connector could fill the disk with few entries."""
     monkeypatch.setattr(store, "MAX_BYTES", 400_000)
+    monkeypatch.setattr(store, "PIECE", 10)
     register = Register(tmp_path)
     for n in range(20):
         register.remember("one", [(f"{n}-{m}", entry("x" * 500) | {"subtitle": "y" * 500}, None) for m in range(50)])

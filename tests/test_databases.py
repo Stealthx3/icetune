@@ -210,8 +210,8 @@ def test_icetune_ends_in_time_with_a_disk_that_does_not_answer(tmp_path, monkeyp
     files, gate = [], threading.Event()
 
     def kept(kind):
-        def make(folder):
-            files.append(kind(folder))
+        def make(*args):
+            files.append(kind(*args))
             return files[-1]
 
         return make
