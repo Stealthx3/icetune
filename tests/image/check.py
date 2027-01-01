@@ -25,6 +25,9 @@ TOO_OPEN = {
     "a writable root": ("read_only: false", "read_only"),
     "another writable place": ('tmpfs: ["/tmp"]', "volumes/tmpfs"),
     "a start without root": ('user: "10001:10001"', "user"),
+    "the host's shared memory": ("ipc: host", "ipc: must not be host"),
+    "the host's processes": ("pid: host", "pid: must not be host"),
+    "the host's shared memory as a volume": ('volumes: ["/dev/shm:/dev/shm"]', "ipc/volumes"),
 }
 NOTICE = "/usr/share/licenses/icetune/THIRD-PARTY-NOTICES.txt"
 failures = []
@@ -160,7 +163,12 @@ print(json.dumps([dict(l.split(":\\t", 1) for l in p.read_text().splitlines() if
 
 
 def refusing(token):
-    """The runner never runs connectors in a container that is more open than it should be."""
+    """The runner never runs connectors in a container more open than it should be, and changes nothing there."""
+    def shared():
+        return {path: oct(os.stat(path).st_mode) for path in ("/dev/shm", "/dev/mqueue", "/dev/pts", "/dev/ptmx")
+                if os.path.exists(path)}
+
+    before = shared()
     for name, (setting, said) in TOO_OPEN.items():
         with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
             file.write(f"services:\n  runner:\n    {setting}\n")
@@ -177,6 +185,14 @@ def refusing(token):
         until("  IceTune says that it failed", "failed")
         status, _, body = get("/api/v1/browse", headers={"Authorization": f"Bearer {token}"})
         check("  and no connector runs", status == 502, (status, body))
+    check("the host's own shared places are as they were", shared() == before and before["/dev/shm"] == "0o41777",
+          (before, shared()))
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
+        file.write("services:\n  runner:\n    tty: true\n")
+        file.flush()
+        run(*COMPOSE, "-f", "compose.yaml", "-f", file.name, "up", "-d", "--no-build", "--no-deps",
+            "--force-recreate", "runner")
+    until("with a terminal it starts", "ok")
     compose("up", "-d", "--no-build", "--no-deps", "--force-recreate", "runner")
     until("with the right settings it starts again", "ok")
 

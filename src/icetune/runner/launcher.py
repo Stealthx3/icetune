@@ -37,7 +37,10 @@ CONTROL = CONTROL_DIR + "/control.sock"
 GATEWAY = ("127.0.0.1", 8081)
 SCRATCH = "/scratch"
 # Docker makes the ones in /dev itself; the launcher closes those that anyone could write to (`prepare`).
-NEEDED_PLACES = {SCRATCH, "/run/icetune", "/proc", "/dev", "/dev/shm", "/dev/mqueue", "/dev/pts"}
+# /dev/console is there with `tty: true`; connectors have a session of their own, without a terminal.
+NEEDED_PLACES = {SCRATCH, "/run/icetune", "/proc", "/dev", "/dev/shm", "/dev/mqueue", "/dev/pts", "/dev/console"}
+# The host's own namespaces always have these numbers (include/linux/proc_ns.h).
+HOST_NAMESPACES = {"ipc": "ipc:[4026531839]", "pid": "pid:[4026531836]"}
 FIRST_UID, SLOTS = 20000, 32
 RIGHTS = (1 << 5) | (1 << 6) | (1 << 7)  # CAP_KILL, CAP_SETGID, CAP_SETUID
 TICK = 0.25
@@ -93,8 +96,30 @@ def unexpected_places(mounts: str) -> list[str]:
     return sorted(found)
 
 
+def not_its_own(mounts: str) -> list[str]:
+    """Places in /dev, from the text of /proc/self/mountinfo, that aren't the container's own. `prepare` closes them to
+    other users, which on the host's would take shared memory or terminals away from the host's programs."""
+    found = []
+    for line in mounts.splitlines():
+        mount, _, filesystem = line.partition(" - ")
+        path = mount.split()[4]
+        kind, source, options = filesystem.split()[:3]
+        # Docker and Podman name a container's own shared memory "shm". The host's first set of terminals has another
+        # mode for its ptmx than every later one.
+        if path == "/dev/shm" and (kind, source) != ("tmpfs", "shm") \
+                or path == "/dev/pts" and (kind != "devpts" or "ptmxmode=000" in options.split(",")) \
+                or path == "/dev" and kind != "tmpfs":
+            found.append(path)
+    return sorted(found)
+
+
 def check_setup():
-    """Refuse to run in a container that isn't as closed as the isolation relies on."""
+    """Refuse to run in a container that isn't as closed as the isolation relies on. Changes nothing."""
+    for kind, hosts in HOST_NAMESPACES.items():
+        if os.readlink(f"/proc/self/ns/{kind}") == hosts:
+            raise SetupError(f"{kind}: must not be host; connectors would share it with the host's programs")
+    if places := not_its_own(read("/proc/self/mountinfo")):
+        raise SetupError(f"ipc/volumes: these must be the container's own: {', '.join(places)}")
     own = status()
     if os.getuid() != 0:
         raise SetupError("user: the runner's launcher must start as root (0:0); it drops its rights per connector")

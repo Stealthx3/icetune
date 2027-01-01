@@ -161,3 +161,31 @@ def test_writable_places_that_connectors_could_share():
 13 3 0:59 / /dev/other rw - tmpfs tmpfs rw
 """
     assert module.unexpected_places(mounts) == ["/dev/other", "/my\\040music", "/var/tmp"]
+
+
+OWN = """\
+3 1 0:52 / /dev rw,nosuid - tmpfs tmpfs rw,size=65536k
+4 3 0:53 / /dev/shm rw - tmpfs shm rw,size=65536k
+5 3 0:54 / /dev/pts rw - devpts devpts rw,gid=5,mode=620,ptmxmode=666
+6 3 0:54 /0 /dev/console rw - devpts devpts rw,gid=5,mode=620,ptmxmode=666
+"""
+
+
+@pytest.mark.parametrize("old, new, found", [
+    ("", "", []),
+    ("tmpfs shm rw,size=65536k", "tmpfs tmpfs rw,inode64", ["/dev/shm"]),
+    ("ptmxmode=666\n6", "ptmxmode=000\n6", ["/dev/pts"]),
+    ("tmpfs tmpfs rw", "devtmpfs udev rw", ["/dev"])])
+def test_the_hosts_places_in_dev_are_recognised(old, new, found):
+    assert old in OWN
+    assert module.not_its_own(OWN.replace(old, new) if old else OWN) == found
+    assert module.unexpected_places(OWN) == []
+
+
+@pytest.mark.parametrize("kind", ["ipc", "pid"])
+def test_the_hosts_namespaces_are_refused_before_anything_else(monkeypatch, kind):
+    names = {"ipc": "ipc:[1]", "pid": "pid:[2]"} | {kind: module.HOST_NAMESPACES[kind]}
+    monkeypatch.setattr(module.os, "readlink", lambda path: names[path.rpartition("/")[2]])
+    monkeypatch.setattr(module, "read", None)
+    with pytest.raises(module.SetupError, match=f"^{kind}: must not be host"):
+        module.check_setup()
