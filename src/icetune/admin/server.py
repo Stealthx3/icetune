@@ -269,8 +269,8 @@ class Panel:
             problem = instance.problem
         return {"id": name, "name": title, "connector": connector, "problem": problem,
                 "status": shown_status(instance) if instance else "disabled", "known": bool(kept and manifest),
-                "settings": {k: v for k, v in values.items() if k not in secret}, "secrets": sorted(secret.keys() - old),
-                "old": old,
+                "settings": {k: v for k, v in values.items() if k not in secret},
+                "secrets": sorted(secret.keys() - old), "old": old,
                 "addresses": {k: address for k, address in secret.items() if address}}
 
     # Apps
