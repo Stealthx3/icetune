@@ -127,8 +127,12 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   panel, and a panel nobody opened on purpose shouldn't be reachable
 - **2027-01-01** · decision · session (owner may veto) · The right code is accepted even while wrong ones are limited —
   _why:_ otherwise anybody in the network could lock the administrator out; 80 random bits can't be guessed
-- **2027-01-01** · decision · session (owner may veto) · A wrong setting of the panel turns only the panel off — _why:_ the
-  music shouldn't stop for it, and the log names the setting
+- **2027-01-01** · decision · session (owner may veto) · A setting of the panel that can't be right turns only the panel
+  off. An address the server doesn't have still keeps Docker from starting the container; `docs/ADMIN.md` warns about it —
+  _why:_ the music shouldn't stop for the panel, but one container publishes both ports
 - **2027-01-01** · decision · session (owner may veto) · The panel refuses public addresses and 0.0.0.0 as
   `ICETUNE_ADMIN_ADDRESS`, and answers only to host names in its settings — _why:_ it is meant for the home network, and
   a foreign web page could otherwise reach it through the administrator's browser (DNS rebinding)
+- **2027-01-01** · decision · coordinating session (owner may veto) · A panel session needs its cookie and a second key
+  that the page keeps in localStorage — _why:_ cookies ignore ports, so over plain HTTP every other service on the same
+  server gets them (review of icetune#15)

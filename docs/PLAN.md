@@ -45,6 +45,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       contract has to say first which port is whose. Before it uses `urls.public()`: accept only `2000::/3` of IPv6
       (after the check for a carried IPv4 address), because Python counts `fec0::/10` as public. Settle whether a
       connector's headers may go over `http` to the host of an `https` setting
+- [ ] Before any connector gets network access: the admin panel asks for a stored secret again when the address it goes
+      to changes. Otherwise a stolen session could have it sent elsewhere (review of icetune#15)
 - [ ] Admin M3U, PLS and XSPF playlists as the first real source. Before it: treat a password inside a `url` setting as
       a secret
 - [ ] Before audio is served to several people: read and write the databases outside the event loop, so that a slow disk

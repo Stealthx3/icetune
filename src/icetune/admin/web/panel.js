@@ -8,6 +8,7 @@ const SCOPES = {
   record: "Record (not built yet)", import: "Import playlists (not built yet)",
 };
 const EVERY = 5000;
+const KEY = "icetune-key";
 const GONE = "IceTune can't be reached.";
 let state = null;
 let shown = {};
@@ -31,10 +32,12 @@ function say(text) {
 }
 
 async function ask(method, path, body) {
-  const options = { method, cache: "no-store" };
+  // Other services on this server get the cookie, too. This key stays with this port, and only both together count.
+  const key = localStorage.getItem(KEY) || "";
+  const options = { method, cache: "no-store", headers: { "X-IceTune-Key": key } };
   if (body !== undefined) {
     options.body = JSON.stringify(body);
-    options.headers = { "Content-Type": "application/json" };
+    options.headers["Content-Type"] = "application/json";
   }
   let response;
   try {
@@ -43,7 +46,10 @@ async function ask(method, path, body) {
     throw new Error(GONE);
   }
   const answer = await response.json().catch(() => ({}));
-  if (response.status === 401) signedOut();
+  if (response.status === 401) {
+    if (localStorage.getItem(KEY) === key) localStorage.removeItem(KEY);  // not one that another tab just got
+    signedOut();
+  }
   if (!response.ok) throw new Error(answer.error || `IceTune answered ${response.status}.`);
   return answer;
 }
@@ -285,7 +291,8 @@ function showSessions(sessions) {
 
 function showLog(log) {
   list("log", log.map((it) => make("li", {},
-    make("span", { class: "grow" }, it.what, it.about ? ": " : null, it.about ? make("strong", {}, it.about) : null),
+    make("span", { class: "grow" }, it.what,
+      it.count > 1 ? `, ${it.count} times since ${when(it.since)}` : null, it.about ? ": " : null, it.about ? make("strong", {}, it.about) : null),
     make("span", { class: "quiet" }, `${it.who || "not signed in"}, ${when(it.at)}`))), "Nothing yet.");
 }
 
@@ -305,6 +312,7 @@ $("end-others").onclick = (event) => act(event.currentTarget, async () => {
 
 $("sign-out").onclick = (event) => act(event.currentTarget, async () => {
   await ask("DELETE", "/api/sessions/mine");
+  localStorage.removeItem(KEY);
   signedOut();
 });
 
@@ -312,7 +320,8 @@ $("code-form").onsubmit = (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   act(form, async () => {
-    await ask("POST", "/api/sign-in", { code: form.elements.code.value });
+    const { key } = await ask("POST", "/api/sign-in", { code: form.elements.code.value });
+    localStorage.setItem(KEY, key);
     form.reset();
     await refresh();
   });

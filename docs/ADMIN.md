@@ -39,7 +39,18 @@ connectors. The better way is a reverse proxy with HTTPS on the server, with `IC
 | `ICETUNE_ADMIN_NAMES` | none | Further host names the panel answers to, separated by commas, such as `icetune.example.com`. Names only, without `https://` or a port |
 | `ICETUNE_ADMIN_PROXY` | none | Your reverse proxy's address, as IceTune sees it. Only its word counts on whether the browser used HTTPS |
 
-With a wrong setting the panel stays off and IceTune's log names it; apps aren't affected.
+With a setting that can't be right, such as `0.0.0.0`, the panel stays off and IceTune's log names it; apps aren't
+affected.
+
+**An address that this server doesn't have stops everything, the music too.** Docker publishes the panel and the client
+API for the same container, and doesn't start it if it can't publish one of them. That happens after a typing mistake,
+when your router gives the server another address, or when the network isn't up yet as Docker starts. So give the server
+a fixed address in your router first. To get going again, correct `ICETUNE_ADMIN_ADDRESS` in `.env` or take the line out,
+and run:
+
+```bash
+docker compose up -d
+```
 
 ### Behind a reverse proxy
 
@@ -56,15 +67,19 @@ Until step 3 is done, signing in is refused, because the browser says `https` an
 
 - **Codes** have 80 random bits and are used up by the first correct entry. Ten wrong ones a minute are answered, from
   everybody together. The right one always works, so nobody can lock you out.
+- **Ending a session** also ends the code that browser made, and stops a change it has begun.
 - **Codes, sessions and tokens** are kept as hashes only. An app's token is shown once, when it is made.
 - **The cookie** can't be read by scripts, is never sent from other websites, and over HTTPS only goes over HTTPS.
+- **A key beside the cookie:** browsers send cookies to every port of a server, so over plain HTTP its other services get
+  this one, too. The page therefore keeps a second key that only its own port can read, and only both together count.
 - **Every change** must come from the panel's own page (`Origin`), and every request must use one of its own host names
   (`Host`), so that a foreign web page can't reach it through your browser.
 - **Apps' tokens** don't open the panel, and a panel session doesn't open the client API.
 - **Secret settings** of connectors are never shown again, only that they are set. They lie in `config.db` on the data
-  volume, readable by IceTune's user; the vault comes later.
+  volume, readable by IceTune's user; the vault comes later. **Backups of `data` contain them,** so keep those safe.
 - **The log** on the panel lists sign-ins and every change, from the terminal too, without secrets. It keeps the last
-  1,000 lines. Of wrong codes it lists one an hour, so that nobody can push the other lines out.
+  1,000 lines and shows the newest 100. Wrong codes are one line with their number, so nobody can push the others out.
+  Those refused by the limit aren't counted.
 
 ## Changes
 

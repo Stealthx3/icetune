@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The panel's addresses. Only its own page uses them; they aren't part of the client API and can change at any time."""
 import asyncio
+import contextlib
 import json
 import logging
 import sqlite3
@@ -32,6 +33,7 @@ HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 clock = time.monotonic
+KEY = "X-IceTune-Key"
 SECURE = web.RequestKey("secure", bool)  # whether the browser used HTTPS
 
 
@@ -129,13 +131,30 @@ class Panel:
     def signed_in(self, handler):
         """`handler(request, session)` for signed-in browsers."""
         async def check(request):
-            secret = request.cookies.get(self.cookie(request), "")
-            session = self.admins.session(secret, use="poll" not in request.query) if secret else None
-            if not session:
-                raise Refused(401, "Sign in first.")
-            return await handler(request, session)
+            return await handler(request, self.session(request))
 
         return check
+
+    def session(self, request):
+        """Whose request it is. Ask again after every wait: the session may have ended meanwhile, and a request held
+        back on purpose mustn't outlive it."""
+        session = self.admins.session(request.cookies.get(self.cookie(request), ""), request.headers.get(KEY, ""),
+                                      use="poll" not in request.query)
+        if not session:
+            raise Refused(401, "Sign in first.")
+        return session
+
+    async def wish(self, request) -> dict:
+        """The body of a signed-in browser's request."""
+        data = await self.body(request)
+        self.session(request)
+        return data
+
+    @contextlib.asynccontextmanager
+    async def one_change(self, request):
+        async with self.changing:
+            self.session(request)
+            yield
 
     async def body(self, request) -> dict:
         if request.content_type != "application/json":
@@ -162,8 +181,8 @@ class Panel:
         data = await self.body(request)
         code = data.get("code")
         browser = browser_name(request.headers.get("User-Agent", ""))
-        secret = self.admins.sign_in(code, browser) if isinstance(code, str) and len(code) <= 100 else None
-        if not secret:
+        made = self.admins.sign_in(code, browser) if isinstance(code, str) and len(code) <= 100 else None
+        if not made:
             now = clock()
             self.wrong = [at for at in self.wrong if now - at < WINDOW]
             if len(self.wrong) >= WRONG_CODES:
@@ -171,8 +190,9 @@ class Panel:
             self.wrong.append(now)
             self.admins.note_wrong_code()
             raise Refused(403, "That code is wrong, used or older than 15 minutes.")
-        response = web.json_response({})
-        response.set_cookie(self.cookie(request), secret, max_age=LIFE, httponly=True, samesite="Strict",
+        cookie, key = made
+        response = web.json_response({"key": key})
+        response.set_cookie(self.cookie(request), cookie, max_age=LIFE, httponly=True, samesite="Strict",
                             secure=request[SECURE], path="/")
         return response
 
@@ -236,7 +256,7 @@ class Panel:
 
     async def add_client(self, request, session):
         """The only answer that ever holds the token."""
-        data = await self.body(request)
+        data = await self.wish(request)
         name, scopes = text(data, "name"), data.get("scopes")
         if not isinstance(scopes, list) or not scopes or not all(s in SCOPES for s in scopes if isinstance(s, str)) \
                 or not all(isinstance(s, str) for s in scopes):
@@ -269,13 +289,13 @@ class Panel:
         return text(data, "name") if data.get("name") else None, values
 
     async def add_instance(self, request, session):
-        data = await self.body(request)
+        data = await self.wish(request)
         id, manifest = data.get("id"), self.connectors.get(str(data.get("connector")))
         if not isinstance(id, str) or not INSTANCE.fullmatch(id):
             raise Refused(400, "id: must be 1 to 64 of a-z, 0-9 and hyphens")
         if not manifest:
             raise Refused(400, "connector: there is no such connector")
-        async with self.changing:
+        async with self.one_change(request):
             if not manifest.multiple and any(i.connector == manifest.id for i in self.config.instances()):
                 raise Refused(409, f"{manifest.name} can be set up only once.")
             name, values = self.wanted(data, manifest, {})
@@ -290,8 +310,8 @@ class Panel:
         return web.json_response({})
 
     async def change_instance(self, request, session):
-        data = await self.body(request)
-        async with self.changing:
+        data = await self.wish(request)
+        async with self.one_change(request):
             kept = self.kept(request)
             manifest = self.connectors.get(kept.connector)
             if not manifest:
@@ -303,7 +323,7 @@ class Panel:
         return web.json_response({})
 
     async def remove_instance(self, request, session):
-        async with self.changing:
+        async with self.one_change(request):
             id = request.match_info["id"]
             removed = self.config.remove_instance(id)
             if id in self.supervisor.instances:
