@@ -23,6 +23,7 @@ import aiohttp
 from aiohttp.abc import AbstractResolver
 from yarl import URL
 
+from icetune.addresses import HOME_NETWORKS
 from icetune.manifest import Manifest
 from icetune.runtime import results, urls
 
@@ -57,23 +58,28 @@ UNKNOWN = ("IceTune doesn't know your home's public address. A hostile source co
            "and has no name, this stays possible; then make sure that your router shows nothing there.")
 UNSET = UNKNOWN.format("Put that address, or a DynDNS name that leads to it, into ICETUNE_OWN_NETWORKS")
 # A range that holds one of these and more is a typing mistake, such as /8 for /12: it would block much of the internet.
-LOCAL = [ipaddress.ip_network(n) for n in (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",  # pii-scan: allow (everybody's private ranges)
+LOCAL = [n for n in HOME_NETWORKS if n.version == 4] + [ipaddress.ip_network(n) for n in (
     "127.0.0.0/8", "169.254.0.0/16")]  # pii-scan: allow (everybody's)
 WRONG = "wrong setting: ICETUNE_OWN_NETWORKS: must be {}. Until it is right, connectors reach nothing."
 
 
 class GatewayError(Exception):
     """A request that wasn't made or didn't work. The text is for the connector and callers, and the same for everything
-    that could tell them about the home network; `reason` is for IceTune's log."""
+    that could tell them about the home network; `reason` is for IceTune's log, and `at_home` for the administrator."""
 
-    def __init__(self, reason: str, text: str = UNREACHABLE):
+    def __init__(self, reason: str, text: str = UNREACHABLE, at_home: bool = False):
         super().__init__(text)
-        self.reason = reason
+        self.reason, self.at_home = reason, at_home
 
 
 class Told(OSError):
     """An error of IceTune's own making, whose text names hosts and IP addresses at most."""
+
+    at_home = False
+
+    def leading_home(self, yes: bool) -> "Told":
+        self.at_home = yes
+        return self
 
 
 def broken(err: Exception, host: str) -> str:
@@ -290,6 +296,11 @@ class Gateway:
         return (address.version == 4 and urls.public(address) and port not in urls.BLOCKED_PORTS
                 and not self.own.holds(address))
 
+    def at_home(self, addresses: list[str]) -> bool:
+        """Whether one of them is in the home network, as far as IceTune knows it."""
+        found = [ipaddress.ip_address(address) for address in addresses]
+        return any(urls.at_home(address) or self.own.holds(address) for address in found)
+
     def passing(self, addresses: list[str], port: int) -> list[str]:
         """Of a name's addresses. Dropping the others is enough, because the connection goes to one of these."""
         return [address for address in addresses if self.permitted(address, port)][:MAX_ADDRESSES]
@@ -298,7 +309,7 @@ class Gateway:
         """aiohttp calls this with the address it is about to connect to, also for one written as numbers."""
         family, kind, protocol, _, (address, port, *_) = info
         if family != socket.AF_INET or not self.permitted(address, port):
-            raise Told(errno.EPERM, f"{address} port {port} must not be reached")
+            raise Told(errno.EPERM, f"{address} port {port} must not be reached").leading_home(self.at_home([address]))
         self.sockets = [entry for entry in self.sockets if entry[2].fileno() >= 0]
         of = [owner for at, owner, _ in self.sockets if at == address]
         if len(of) >= MAX_CONNECTIONS or of.count(line) >= SHARE:
@@ -349,6 +360,7 @@ class Line(AbstractResolver):
         self.secrets, self.tokens = secrets, tokens
         self.places, self.pictures = asyncio.Semaphore(LOOKUPS), asyncio.Semaphore(PICTURES)
         self.client = None
+        self.at_home = False  # whether the connector's last request failed because it leads into the home network
 
     def session(self) -> aiohttp.ClientSession:
         if not self.client:
@@ -372,7 +384,8 @@ class Line(AbstractResolver):
         good = self.gateway.passing(found, port)
         if not good:
             led = ", ".join(found[:5]) or "no address"
-            raise Told(errno.EPERM, f"{host} leads to {led}, which must not be reached")
+            raise Told(errno.EPERM, f"{host} leads to {led}, which must not be reached").leading_home(
+                self.gateway.at_home(found))
         return [{"hostname": host, "host": address, "port": port, "family": socket.AF_INET, "proto": 0,
                  "flags": socket.AI_NUMERICHOST} for address in good]
 
@@ -381,7 +394,7 @@ class Line(AbstractResolver):
         try:
             own = urls.check(self.manifest, url, self.settings, self.secrets, self.tokens)
         except urls.UrlError as err:
-            raise GatewayError(f"the address {err}") from None
+            raise GatewayError(f"the address {err}", at_home=err.why == "home") from None
         if not own and not content:
             raise GatewayError("the address is not on one of the manifest's hosts")
         return urls.split(url), own
@@ -391,7 +404,7 @@ class Line(AbstractResolver):
         try:
             at, own = self._check(url, content)
         except GatewayError as err:  # the connector's own mistake, which it may know
-            raise GatewayError(err.reason, err.reason) from None
+            raise GatewayError(err.reason, err.reason, err.at_home) from None
         headers = headers if own else {}
         for _ in range(MAX_REDIRECTS + 1):
             await self.gateway.own.refresh()
@@ -430,7 +443,8 @@ class Line(AbstractResolver):
                 method, address, headers={"User-Agent": AGENT, "Accept-Encoding": "gzip, deflate"} | headers, data=body,
                 allow_redirects=False, auto_decompress=unpack)
         except Exception as err:  # some of aiohttp's own checks fail with errors of any kind
-            raise GatewayError(broken(err, at.host)) from None
+            led = getattr(getattr(err, "os_error", err), "at_home", False)
+            raise GatewayError(broken(err, at.host), at_home=led) from None
         if sum(len(name) + len(value) for name, value in response.raw_headers) > MAX_HEADER_BYTES:
             response.close()
             raise GatewayError(f"the answer's headers are over {MAX_HEADER_BYTES // 1024} KiB")
@@ -438,7 +452,15 @@ class Line(AbstractResolver):
 
     async def fetch(self, args, piece) -> dict:
         """A connector's request. The body goes to `piece` as it arrives, so that IceTune never holds much of it."""
-        wish, response = Wish.of(args, self.manifest.headers), None
+        self.at_home = False
+        try:
+            return await self._fetch(Wish.of(args, self.manifest.headers), piece)
+        except GatewayError as err:
+            self.at_home = err.at_home
+            raise
+
+    async def _fetch(self, wish: Wish, piece) -> dict:
+        response = None
         try:
             async with asyncio.timeout(FETCH_TIME), self.gateway.fetches:
                 response, url = await self._open(wish.method, wish.url, wish.headers, wish.body, False, {})

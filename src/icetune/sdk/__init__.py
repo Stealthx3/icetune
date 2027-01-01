@@ -9,6 +9,8 @@ with `await asyncio.to_thread(...)`.
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
+from icetune import addresses
+
 API = "0.1"
 
 
@@ -155,6 +157,18 @@ class Response:
     body: bytes
 
 
+def refusal(url: str) -> str | None:
+    """Why IceTune would refuse to play from this address, as far as its text says: unfit (no address, or too long),
+    scheme, login (a user name or password in it), port (another service's), home (the home network) or special
+    (this machine, and others that aren't public). None if nothing speaks against it; where a name leads shows only
+    when it is used."""
+    try:
+        addresses.fit(url)
+    except addresses.UrlError as err:
+        return err.why
+    return None
+
+
 def page(items: list[Item], limit: int, cursor: str | None) -> Page:
     """One page of a list the connector already has in full."""
     start = int(cursor) if cursor and cursor.isdecimal() else 0
@@ -185,6 +199,11 @@ class Context:
     def log(self, text: str) -> None:
         """A line in IceTune's log."""
         self._session.log(text)
+
+    def note(self, text: str | None) -> None:
+        """What the administrator sees beside this instance in the panel while it runs, in place of the last note:
+        something to know or to put right, in at most 1000 characters. None removes it."""
+        self._session.note(text)
 
 
 class Connector:

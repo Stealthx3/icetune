@@ -127,7 +127,7 @@ def test_files_cut_off_at_every_point(text, encoding):
         except reader.Unreadable:
             continue
         assert len(found) <= len(whole)
-        assert [e.place for e in found[:-1]] == whole[: len(found) - 1]  # only the last line may be cut
+        assert [e.place for e in found[:-1]] == whole[: max(len(found) - 1, 0)]  # only the last line may be cut
 
 
 def test_a_broken_byte_anywhere():
@@ -427,7 +427,7 @@ def test_a_slow_address_doesn_t_hold_up_a_list(monkeypatch):
     async def test(it, context):
         now[0] += playlists.ADDRESS_AGAIN + 1
 
-        async def never(*_):
+        async def never(*_, **__):
             await asyncio.sleep(3600)
 
         context.fetch = never

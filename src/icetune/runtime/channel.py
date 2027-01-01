@@ -21,6 +21,7 @@ MESSAGES = 200
 MESSAGE_BYTES = 4 * 1024 * 1024
 MAX_TIMEOUTS = 3  # calls in a row without any sign of life, after which the connector counts as hanging
 MAX_CANCELLED = 1000
+MAX_NOTE = 1000  # characters
 FAULT = "a fault in the connector; IceTune's log has the details"
 
 
@@ -46,6 +47,7 @@ class Channel:
         self.streams = {}  # id: queue of audio pieces, then None or a CallError
         self.asks = set()
         self.cancelled = {}  # id: how many frames may still arrive for a call that IceTune has given up
+        self.note = None  # what the connector wants its administrator to know
         self.reason = None  # why IceTune itself ended the channel
         self.due = self.heard = self.last_timeout = 0.0  # on the loop's clock
         self.timeouts = 0
@@ -143,6 +145,8 @@ class Channel:
             task.add_done_callback(self.asks.discard)
         elif "log" in msg:
             self.log(msg["log"])
+        elif "note" in msg:
+            self.note = None if msg["note"] is None else self.redact(msg["note"], MAX_NOTE) or None
         elif "fatal" in msg:
             raise CallError("failed", self.redact(msg["fatal"]))
         elif msg.get("ready") is True:

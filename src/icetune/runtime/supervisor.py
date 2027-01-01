@@ -31,6 +31,7 @@ RESERVED_MB = 96  # of the runner's memory, for its launcher and the connectors'
 MAX_DELAY = 300
 HEALTHY_AFTER = 120  # seconds of running after which an end counts as the first again
 LOG_LINES = 60  # a minute, per instance
+AT_HOME = "This address is in your home network. IceTune can't reach it in this version{}."
 NOT_RUNNING = "the connector isn't running"  # why not is for the administrator: see Instance.problem
 
 
@@ -77,7 +78,7 @@ class Instance:
             try:
                 await self._session(launcher)
             except (CallError, LauncherError, wire.WireError, OSError) as err:
-                self.problem = self.redact(str(err))
+                self.problem = self.refusal or self.redact(str(err))
             except Exception:
                 logger.error("%s: unexpected: %s", self.name, self.redact(traceback.format_exc(), 20_000))
                 self.problem = "a fault in IceTune; see its log"
@@ -142,6 +143,21 @@ class Instance:
             return "the connector closed its channel"
         return reasons.get(reason, reason)
 
+    @property
+    def note(self) -> str | None:
+        """What the connector says to the administrator while it runs."""
+        return self.channel.note if self.channel else None
+
+    @property
+    def refusal(self) -> str | None:
+        """Why IceTune refused the connector's last request, if the address leads into the home network. The connector
+        itself never learns that: with names of its choice it could find out what is there."""
+        if not self.line.at_home:
+            return None
+        kinds = {s["type"] for s in self.manifest.data.get("settings", [])}
+        files = "playlist" in self.manifest.content and "path" in kinds
+        return AT_HOME.format("; put the playlist file into the folder instead" if files else "")
+
     async def stop(self):
         if self.task:
             self.task.cancel()
@@ -200,7 +216,7 @@ class Unable:
     """An instance that can't be started: this IceTune doesn't have its connector, or its settings no longer fit. It
     stands in for the Instance, so that what it had counts as out of reach, not as removed."""
 
-    status, channel, starts = "failed", None, 0
+    status, channel, starts, note, refusal = "failed", None, 0, None, None
 
     def __init__(self, supervisor, name: str, connector: str, manifest: Manifest | None, title: str, problem: str):
         """`manifest` is None when the connector is missing."""

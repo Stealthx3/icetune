@@ -17,6 +17,8 @@ import jsonschema
 import publicsuffixlist
 import yaml
 
+from icetune.addresses import DEFAULT_PORTS
+
 FORMAT = 0
 API = (0, 1)  # the connector API this IceTune serves
 BUILT_IN = frozenset({"fixture", "playlists"})
@@ -35,7 +37,6 @@ HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
 REFUSED_HEADERS = re.compile(
     r"x-(.*(forward|origin|rewrite|override|real-?ip|client-?(ip|cert)|remote|proxy|cluster|envoy|middleware|host"
     r"|method|scheme|auth-?request).*|(.*-)?(ip|ur[il]|path|port|user(-?(id|name|email))?|ssl(-.*)?))", re.IGNORECASE)
-DEFAULT_PORTS = {"https": 443, "wss": 443, "http": 80, "ws": 80}
 
 
 class ManifestError(Exception):
