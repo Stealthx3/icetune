@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# IceTune client API v1: proposal, revision 4 (31 Dec 2026). No code is built against it until it is accepted.
+# IceTune client API v1: revision 5 (1 Jan 2027). Why it is cut this way: docs/proposals/client-api-v1.md
 openapi: 3.1.1
 info:
   title: IceTune client API
-  version: 1.0.0-draft.4
+  version: 1.0.0-draft.5
   summary: "One API for every IceTune client: search, browse, resolve, metadata, segments, imports, downloads and recordings."
   description: |
     Every client (IceTune-Jellyfin first) gets its own token from the administrator and sends it as
@@ -20,6 +20,19 @@ info:
     - Only 410 `item-gone` means an item was removed for good. An item without a source for now still answers 200,
       with empty `sources`; a 404 or 403 is never a reason to delete anything.
     - Branch on a problem's `type`, never on its `title` or `detail`.
+    - A page may hold fewer items than `limit`, even none. Only `next: null` is the end of a list.
+    - An empty page and a failure never look alike: when no connector instance could answer, the request fails with
+      502 `source-failed` (or 429 `rate-limited`) instead of returning an empty list.
+    - IceTune begins every answer within 25 seconds, however many connector instances it has to ask, so wait 30. That
+      includes resolve and the first byte of a stream or file; how long the audio then takes isn't limited by this.
+      What didn't make it in time is named in errors, or the request fails with 502 `source-failed` if nothing did.
+    - Any operation under /api/v1 may answer 429. Without a `Retry-After`, wait longer each time.
+    - IceTune ignores query parameters and body fields it doesn't know. It refuses a known one that is sent twice or
+      doesn't fit (400 `invalid-request`).
+    - `HEAD` works wherever `GET` does and returns the same headers. Any other method the path doesn't have gets 405
+      `method-not-allowed`.
+    - The token goes into the `Authorization` header only, never into an address. IceTune sends no CORS headers, so a
+      web page from another origin can't call this API.
     - Operations a milestone hasn't built answer 501 with a problem document; `GET /version` lists what works.
     - Stream URLs are capabilities: keep them out of logs and don't share them.
   license:
@@ -47,8 +60,10 @@ paths:
       operationId: getHealth
       summary: Ready check
       description: >-
-        200 when IceTune is ready, 503 while it starts or when a required part has failed. Without a token only the
-        overall status is returned; with a valid token the per-part checks are included.
+        200 when IceTune is ready (ok), and when it is ready but a connector instance isn't (degraded). 503 while it
+        starts (starting) or when the connector runner can't be reached (failed). Without a token only the overall
+        status is returned; with a valid token the per-part checks are included. An invalid token is treated like
+        none, so that a health check never fails because of its token.
       security:
         - {}
         - clientToken: []
@@ -102,6 +117,8 @@ paths:
                 $ref: "#/components/schemas/Client"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -131,6 +148,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -139,6 +158,10 @@ paths:
       tags: [catalogue]
       operationId: search
       summary: Search every connector instance this client may use
+      description: >-
+        Instances that can't search are left out. Each instance's results keep its order, and the instances take turns
+        in the administrator's order. All are asked at the same time. One that fails or needs more than 10 seconds is
+        named in errors; if none could answer, the request fails with 502, or 429 when all of them asked to wait.
       parameters:
         - $ref: "#/components/parameters/User"
         - name: q
@@ -150,7 +173,7 @@ paths:
             maxLength: 200
         - name: kind
           in: query
-          description: Item kinds to return; all when left out.
+          description: Item kinds to return; all when left out. A kind this version doesn't know matches nothing.
           style: form
           explode: false
           schema:
@@ -159,39 +182,11 @@ paths:
               $ref: "#/components/schemas/ItemKind"
         - name: instance
           in: query
-          description: Limit to one connector instance.
+          description: >-
+            Limit to one connector instance. 404 not-found if this client has none with that id, 400 invalid-request if
+            it can't search.
           schema:
-            type: string
-        - $ref: "#/components/parameters/Limit"
-        - $ref: "#/components/parameters/Cursor"
-      responses:
-        "200":
-          $ref: "#/components/responses/ItemPage"
-        "400":
-          $ref: "#/components/responses/Problem"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "410":
-          $ref: "#/components/responses/CursorExpired"
-        "429":
-          $ref: "#/components/responses/TooManyRequests"
-        "500":
-          $ref: "#/components/responses/InternalError"
-
-  /api/v1/browse:
-    get:
-      tags: [catalogue]
-      operationId: browse
-      summary: Browse the top level of every connector instance, or the children of one item
-      parameters:
-        - $ref: "#/components/parameters/User"
-        - name: parent
-          in: query
-          description: An item id to list the children of; the instances' top levels when left out.
-          schema:
-            $ref: "#/components/schemas/ItemId"
+            $ref: "#/components/schemas/InstanceId"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
       responses:
@@ -206,11 +201,62 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "410":
+          $ref: "#/components/responses/CursorExpired"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "502":
+          $ref: "#/components/responses/SourceFailed"
+
+  /api/v1/browse:
+    get:
+      tags: [catalogue]
+      operationId: browse
+      summary: Browse the top level of every connector instance, or the children of one item
+      description: >-
+        The top level lists one instance after the other, in the administrator's order. All are asked at the same time,
+        and failures are reported as in search. The children of an item come from the first of its sources that
+        answers: each gets 10 seconds, an only source 20, and all together 25. An item that isn't browsable
+        has none (200, no items). A parent without a source for now gets 409 no-source, so that it is never mistaken
+        for an empty one.
+      parameters:
+        - $ref: "#/components/parameters/User"
+        - name: parent
+          in: query
+          description: An item id to list the children of; the instances' top levels when left out.
+          schema:
+            $ref: "#/components/schemas/ItemId"
+        - name: instance
+          in: query
+          description: >-
+            Only this connector instance's top level. 404 not-found if this client has none with that id. Not together
+            with parent (400 invalid-request).
+          schema:
+            $ref: "#/components/schemas/InstanceId"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          $ref: "#/components/responses/ItemPage"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/NoSource"
+        "410":
           $ref: "#/components/responses/BrowseGone"
         "429":
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "502":
+          $ref: "#/components/responses/SourceFailed"
 
   /api/v1/items/{id}:
     parameters:
@@ -220,6 +266,9 @@ paths:
       tags: [catalogue]
       operationId: getItem
       summary: One item, by its current id or any id it was ever known by
+      description: >-
+        IceTune remembers every item it ever listed, so this works while the source is away: the item is then returned
+        as it was last seen, without the sources that can't be reached.
       responses:
         "200":
           description: >-
@@ -239,6 +288,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/ItemGone"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -250,7 +301,10 @@ paths:
       tags: [catalogue]
       operationId: getMetadata
       summary: Tags, identifiers, art and lyrics for an item
-      description: Served from IceTune's caches; never triggers a lookup on this request (enrichment runs in the background, F3).
+      description: >-
+        The source's own tags, asked from the item's connector or taken from IceTune's cache. Several sources are asked
+        in order, with the same limits as in browse. What other services add
+        (F3) comes from the cache only: it is looked up in the background, never during this request.
       responses:
         "200":
           description: Metadata as far as it is known
@@ -266,12 +320,18 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/NoSource"
         "410":
           $ref: "#/components/responses/ItemGone"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
           $ref: "#/components/responses/NotImplemented"
+        "502":
+          $ref: "#/components/responses/SourceFailed"
 
   /api/v1/items/{id}/segments:
     parameters:
@@ -304,6 +364,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/ItemGone"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
@@ -323,7 +385,8 @@ paths:
         new range requests) until it ends: after its idle time without use, or at `ends_at` whatever happens. An open
         response counts as use, so idle time starts when the last one closes. Then resolve again. It also ends at once when the token is revoked or loses its stream
         scope, when the user is no longer mapped to the client, or when the user may no longer use the connector
-        instance that serves it. An item with no source for now gets 409 no-source.
+        instance that serves it. An item with no source for now gets 409 no-source. Sources are asked in order, with
+        the same limits as in browse: each gets 10 seconds, an only source 20, and all together 25.
       security:
         - clientToken: [stream]
       requestBody:
@@ -371,7 +434,10 @@ paths:
         sent; from then on the stream stays on that one source, so ranges always come from the same file. If that
         source fails later, the request fails with 502 and the client resolves again. Responses carry `ETag` (not on
         live streams), `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; IceTune redacts the capability
-        in its logs.
+        in its logs. Live streams ignore Range. A restart of IceTune ends every stream URL, and an id it doesn't know
+        gets 410 stream-ended like one that has ended. At most 4 responses may be open for one URL; another gets 429
+        rate-limited. HEAD doesn't count as use and doesn't open the source. The first byte comes within 25 seconds,
+        or the request fails with 502; a live stream that then falls silent for 30 seconds ends.
       security:
         - {}
       parameters:
@@ -422,12 +488,15 @@ paths:
       description: >-
         The address every `art` field points to. Needs the client's token like the rest of the catalogue, so a web
         page fetches it with the header and not from a bare `img` address. Raster images only, never SVG; responses
-        carry `X-Content-Type-Options: nosniff`.
+        carry `X-Content-Type-Options: nosniff`. An image that is none of the three types, or over 10 MiB, gets 502
+        source-failed.
       parameters:
         - name: art
           in: path
           required: true
-          description: Opaque id from an `art` address. The same id always means the same image.
+          description: >-
+            Opaque id from an `art` address. It stands for one image at the source. If the source changes that image
+            without renaming it, the id stays and the ETag changes, so check again when the age in Cache-Control is over.
           schema:
             type: string
             pattern: "^[A-Za-z0-9_-]{16,128}$"
@@ -452,7 +521,7 @@ paths:
               schema:
                 type: string
             Cache-Control:
-              description: private, with a maximum age
+              description: private, max-age=86400
               schema:
                 type: string
             X-Content-Type-Options:
@@ -562,6 +631,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
@@ -638,6 +709,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
@@ -659,6 +732,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
@@ -702,6 +777,8 @@ paths:
           $ref: "#/components/responses/JobExpired"
         "416":
           $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
@@ -739,6 +816,8 @@ paths:
           $ref: "#/components/responses/Problem"
         "410":
           $ref: "#/components/responses/JobExpired"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
@@ -809,6 +888,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
@@ -830,6 +911,8 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
@@ -861,6 +944,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
@@ -888,6 +973,8 @@ paths:
           $ref: "#/components/responses/NotFound"
         "410":
           $ref: "#/components/responses/JobExpired"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
@@ -925,6 +1012,8 @@ paths:
           $ref: "#/components/responses/Problem"
         "410":
           $ref: "#/components/responses/JobExpired"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
         "501":
@@ -938,7 +1027,8 @@ components:
       description: >-
         A per-client token the administrator creates on the admin panel; shown once, stored only as a hash. The roles
         in each operation's security requirement are the token scopes it needs: catalogue, stream, download, record,
-        import. A token without the scope gets 403.
+        import. A token without the scope gets 403. Tokens begin with itk_, so that secret scanners can find them, and
+        hold 256 random bits; treat the rest as opaque.
 
   parameters:
     ItemId:
@@ -979,7 +1069,9 @@ components:
       in: query
       description: >-
         The `next` value of the previous page. A cursor belongs to the token, user and query it was made for; with any
-        other it gets 400 cursor-invalid. Cursors expire; an expired one gets 410 cursor-expired.
+        other it gets 400 cursor-invalid. It can be used again, so a request that failed can be repeated, until it
+        expires an hour after it was made or when IceTune restarts (410 cursor-expired). After either answer, start
+        the listing again. limit may change from page to page.
       schema:
         type: string
         maxLength: 1024
@@ -1006,11 +1098,20 @@ components:
       description: Audio bytes in the format the headers name
       headers:
         Content-Type:
-          description: The stream's media type, such as audio/flac
+          description: >-
+            The stream's media type, such as audio/flac. Always one from IceTune's own list, never the source's text;
+            application/octet-stream when the format isn't on it.
           schema:
             type: string
         X-IceTune-Source-Format:
-          description: The source's format before any conversion, as codec/container/bitrate, such as flac/flac/1411
+          description: >-
+            The source's format before any conversion, as codec/container/bitrate, such as flac/flac/1411. A hyphen
+            stands for a part that isn't known, as in mp3/-/-.
+          schema:
+            type: string
+            pattern: "^[a-z0-9]{1,20}/([a-z0-9]{1,20}|-)/([0-9]{1,6}|-)$"
+        X-Content-Type-Options:
+          description: Always nosniff
           schema:
             type: string
         Accept-Ranges:
@@ -1030,6 +1131,10 @@ components:
             type: string
       content:
         audio/*:
+          schema:
+            type: string
+            contentMediaType: application/octet-stream
+        application/octet-stream:
           schema:
             type: string
             contentMediaType: application/octet-stream
@@ -1076,6 +1181,14 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
+    NoSource:
+      description: >-
+        The item has no source for now (no-source), because its connector instance was removed or no longer lists it.
+        An instance that is only failing or stopped gets 502 source-failed instead.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
     ItemGone:
       description: The item was removed for good and won't come back (item-gone); a client may delete its copy of the entry
       content:
@@ -1113,7 +1226,9 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     SourceFailed:
-      description: The source behind the item failed and no fallback could serve it (source-failed)
+      description: >-
+        The source failed, took too long, or its connector isn't running, and no other could serve the request
+        (source-failed). Worth trying again later.
       content:
         application/problem+json:
           schema:
@@ -1128,7 +1243,7 @@ components:
       description: This client, or the source behind the item, is over its limit (rate-limited), or the source's cap is used up (cap-reached)
       headers:
         Retry-After:
-          description: Seconds to wait
+          description: Whole seconds to wait; absent when the source didn't say
           schema:
             type: integer
       content:
@@ -1140,6 +1255,10 @@ components:
     ItemId:
       type: string
       pattern: "^[A-Za-z0-9._~-]{1,256}$"
+    InstanceId:
+      type: string
+      description: A connector instance's id, stable for its lifetime
+      pattern: "^[a-z0-9][a-z0-9-]{0,63}$"
     Status:
       type: string
       x-extensible-enum: [ok, starting, degraded, failed, disabled]
@@ -1150,7 +1269,9 @@ components:
         status:
           $ref: "#/components/schemas/Status"
         checks:
-          description: Only with a valid token. One entry per part (API, connector runner, gateway, each connector instance).
+          description: >-
+            Only with a valid token. One entry per part: runner, gateway (from F2), and instance:{id} for each
+            connector instance this client may use.
           type: object
           additionalProperties:
             $ref: "#/components/schemas/Status"
@@ -1195,15 +1316,16 @@ components:
       required: [instance, connector, name, version, capabilities, content, status]
       properties:
         instance:
-          type: string
-          description: The instance's id, stable for its lifetime
+          $ref: "#/components/schemas/InstanceId"
         connector:
           type: string
           description: The connector's id from its manifest
         name:
           type: string
+          description: The name the administrator gave this instance; the connector's own name by default
         version:
           type: string
+          description: The connector's version
         capabilities:
           type: array
           items:
@@ -1214,13 +1336,14 @@ components:
           items:
             $ref: "#/components/schemas/ItemKind"
         status:
+          description: Why an instance isn't ok is shown on the admin panel only, never to clients.
           $ref: "#/components/schemas/Status"
     ItemKind:
       type: string
       x-extensible-enum: [track, album, artist, playlist, station, podcast, episode, folder]
     Item:
       type: object
-      required: [id, kind, title, sources]
+      required: [id, kind, title, duration, live, playable, downloadable, browsable, sources]
       properties:
         id:
           $ref: "#/components/schemas/ItemId"
@@ -1288,7 +1411,7 @@ components:
           type: boolean
     ItemPage:
       type: object
-      required: [items]
+      required: [items, next, partial]
       properties:
         items:
           type: array
@@ -1296,7 +1419,9 @@ components:
             $ref: "#/components/schemas/Item"
         next:
           type: [string, "null"]
-          description: Cursor for the next page; null on the last one
+          description: >-
+            Cursor for the next page; null on the last one. Entries a source sends that IceTune refuses are left out,
+            so a page with a cursor can be short or empty.
         partial:
           type: boolean
           description: True when some connector instances failed or timed out; errors says which
@@ -1320,7 +1445,8 @@ components:
           x-extensible-enum: [flac, opus, vorbis, mp3, aac, alac, pcm, other]
         container:
           type: string
-          description: Such as flac, ogg, mp4, mpeg, adts, wav
+          pattern: "^[a-z0-9]{1,20}$"
+          description: Such as flac, ogg, mp4, mpeg, adts, wav; absent when the source gives no usable name
         bitrate:
           type: integer
           description: kbit/s
@@ -1346,11 +1472,13 @@ components:
         format:
           $ref: "#/components/schemas/OutputFormat"
         instance:
-          description: Prefer this connector instance's source; IceTune's order otherwise. Runtime fallback arrives in F2.
-          type: string
+          description: >-
+            Prefer this connector instance's source; IceTune's order otherwise. One that doesn't have the item is
+            ignored, and the stream's instance says which was used. Runtime fallback arrives in F2.
+          $ref: "#/components/schemas/InstanceId"
     Stream:
       type: object
-      required: [url, source_format, format, live, expires_at, ends_at]
+      required: [url, source_format, format, live, duration, instance, expires_at, ends_at]
       properties:
         url:
           type: string
@@ -1606,6 +1734,7 @@ components:
             - urn:icetune:problem:idempotency-conflict
             - urn:icetune:problem:job-state
             - urn:icetune:problem:confirmation-mismatch
+            - urn:icetune:problem:method-not-allowed
             - urn:icetune:problem:item-gone
             - urn:icetune:problem:cursor-expired
             - urn:icetune:problem:stream-ended
@@ -1626,6 +1755,8 @@ components:
           type: string
         instance:
           type: string
+          format: uri
+          description: With internal-error, an id of this one occurrence (urn:uuid) that IceTune's log has as well
         connector_instance:
           type: string
           description: The connector instance involved, when one is

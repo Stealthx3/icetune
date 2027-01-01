@@ -29,7 +29,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       items
 
 ## F2 Library and playback
-- [ ] Canonical item schema (ISRC and MBID clusters, per-connector mappings)
+- [ ] Canonical item schema (ISRC and MBID clusters, per-connector mappings). It adds artist, album and track number as
+      optional fields of list entries, not only in the change feed, before the first client app is built
 - [ ] Per-user library manifest with a change feed clients sync from
 - [ ] Tokened stream endpoint: reports the source format, accepts a requested output format
 - [ ] Play-time source selection with runtime fallback to the next source
