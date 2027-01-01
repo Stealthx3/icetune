@@ -1,0 +1,13 @@
+# Must be refused: auth api-key, which is not a flow (an API key is a secret setting).
+manifest: 0
+id: broken
+name: Broken
+version: 0.1.0
+kind: code
+entry: broken:Broken
+api: "0.1"
+capabilities: [search]
+content: [track]
+license: MIT
+hosts: []
+auth: api-key

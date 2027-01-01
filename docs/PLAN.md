@@ -8,7 +8,7 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 ## P0 Repository
 - [x] Local repository: GPL-3.0, public identity repo-locally, standards vendored, devkit 1.3.2 pinned
 - [x] `Stealthx3/icetune` on GitHub (owner, 31 Dec)
-- [ ] CI there (PII scan, lint, tests, contract checks; container build with F1)
+- [x] CI there (PII scan, lint, tests, contract checks; the container build joins with F1)
 
 ## F1 Skeleton and contract
 - [x] Spike: built-in code connectors run in the connector runner (31 Dec, `spike/connector-runner/README.md`)
@@ -34,6 +34,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Play-time source selection with runtime fallback to the next source
 - [ ] Radio tuner: M3U and XMLTV radio lists in, one shared upstream connection per station, one M3U playlist out with
       a built-in XMLTV guide
+- [ ] Egress gateway, first part: declared and open hosts, address checks with pinning, and every redirect checked
+      again (the playlists connector needs them; ruling of 31 Dec)
 - [ ] Admin M3U, PLS and XSPF playlists as the first real source
 - [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media
       player; a failing source falls back to the next
@@ -44,8 +46,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Chromaprint fingerprinting, including rolling identification of live radio, with a metadata lookup after each
       match
 - [ ] Background enrichment queue; review queue with merge and split
-- [ ] Egress gateway for every connector request: declared hosts, per-connector token buckets, request coalescing,
-      Retry-After, exponential backoff with jitter, circuit breakers
+- [ ] Egress gateway, the rest: per-connector token buckets, request coalescing, Retry-After,
+      exponential backoff with jitter, circuit breakers
 - [ ] Metadata caches tiered by volatility (no audio)
 - [ ] Playlist-file import (M3U, XSPF, CSV exports)
 - [ ] Exit check: fixture tracks gain MBIDs, art and lyrics with no lookups on the playback path; an imported playlist
