@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Puts together what goes beside a release of the image: the source packages of what is in it, and IceTune's own source.
+# It publishes nothing. The result is this run's artifact, and the release itself is the owner's step (docs/IMAGE.md).
+name: release-files
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["scripts/sources.py", ".github/workflows/release-files.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image and take its list of sources
+        run: |
+          docker build --tag icetune:list --build-arg "ICETUNE_COMMIT=$(git rev-parse HEAD)" .
+          docker run --rm icetune:list cat /usr/share/licenses/icetune/SOURCES.txt | tee "SOURCES-$(uname -m).txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: list-${{ matrix.runner }}
+          path: SOURCES-*.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  collect:
+    needs: list
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: list-*
+          path: lists
+          merge-multiple: true
+      - name: Collect the source packages
+        run: python3 scripts/sources.py files/sources lists/SOURCES-*.txt
+      - name: Pack them, with IceTune's own source
+        run: |
+          cp lists/SOURCES-*.txt files/sources/
+          git archive --format=tar.gz --prefix=icetune/ --output=files/icetune-source.tar.gz HEAD
+          tar --create --file=files/third-party-sources.tar --remove-files --directory=files sources
+          cd files && sha256sum -- * | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: files
+          if-no-files-found: error
+          retention-days: 3

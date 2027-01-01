@@ -4,21 +4,31 @@
 package and what is compiled into those. Runs inside the image while it is built (Dockerfile) and fails if anything has
 no licence text.
 
-  notices.py TEXTS OUTPUT     TEXTS is the repository's licenses folder
+  notices.py TEXTS FOLDER VERSION COMMIT
+
+TEXTS is the repository's licenses folder. FOLDER gets THIRD-PARTY-NOTICES.txt and SOURCES.txt, the list that
+scripts/sources.py collects the source packages for a release from.
 """
 import importlib.metadata
 import json
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
 
+import icetune
+
 DOC, COMMON = Path("/usr/share/doc"), Path("/usr/share/common-licenses")
+COPYLEFT = re.compile("GPL|MPL|EPL|EUPL|CDDL|OSL|Mozilla|General Public", re.IGNORECASE)
 INTRO = """\
 THIRD-PARTY NOTICES FOR THE ICETUNE IMAGE
 
 IceTune itself is free software under the GNU General Public License, version 3 or later. Its licence is in
 /usr/share/licenses/icetune/LICENSE, its source at https://github.com/Stealthx3/icetune.
+
+Version: {version}
+Commit:  {commit}
 
 The image also holds the software listed here, each part under its own licence. The list was made from the image's
 content when it was built. The full texts follow the list. Where the source of each part is:
@@ -33,7 +43,7 @@ content when it was built. The full texts follow the list. Where the source of e
 
 class Notice:
     def __init__(self):
-        self.parts, self.texts, self.missing = [], {}, []
+        self.parts, self.texts, self.missing, self.sources = [], {}, [], set()
 
     def add(self, group: str, name: str, version: str, files: list[Path], note: str = ""):
         """One part and its licence texts. Parts with the same text share it."""
@@ -45,10 +55,10 @@ class Notice:
         for text in filter(None, found):
             self.texts.setdefault(text, []).append(label)
 
-    def write(self, out: Path):
+    def write(self, folder: Path, version: str, commit: str):
         if self.missing:
             sys.exit("no licence text for:\n  " + "\n  ".join(self.missing))
-        lines, group = [INTRO], None
+        lines, group, out = [INTRO.format(version=version, commit=commit)], None, folder / "THIRD-PARTY-NOTICES.txt"
         for of, label in self.parts:
             if of != group:
                 lines += ["", of.upper(), ""]
@@ -57,17 +67,28 @@ class Notice:
         for text, labels in self.texts.items():
             lines += ["", "=" * 100, *labels, "=" * 100, "", text]
         out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (folder / "SOURCES.txt").write_text("".join(f"{line}\n" for line in sorted(self.sources)), encoding="utf-8")
         print(f"{len(self.parts)} parts, {len(self.texts)} texts, {out.stat().st_size // 1024} KiB")
 
 
-def debian(notice: Notice):
-    fields = "${Package}\t${Version}\t${source:Package}\t${source:Version}\t${db:Status-Status}\n"
+def debian(notice: Notice, texts: Path):
+    fields = "\t".join(("${Package}", "${Version}", "${source:Package}", "${source:Version}", "${db:Status-Status}",
+                        "${Built-Using}", "${Static-Built-Using}")) + "\n"
     listed = subprocess.run(["dpkg-query", "-W", "-f", fields], check=True, capture_output=True, text=True).stdout
     for line in sorted(listed.splitlines()):
-        name, version, source, source_version, status = line.split("\t")
-        if status == "installed":
-            notice.add("Debian packages", name, version, [DOC / name / "copyright"],
-                       f"source: {source} {source_version}")
+        name, version, source, source_version, status, *inside = line.split("\t")
+        if status != "installed":
+            continue
+        notice.add("Debian packages", name, version, [DOC / name / "copyright"], f"source: {source} {source_version}")
+        notice.sources.add(f"debian {source} {source_version}")
+        for part in filter(None, (p.strip() for field in inside for p in field.split(","))):
+            # What Debian says it compiled in from another source package, as "name (= version)". Its text has to be put
+            # into licenses/debian by hand, because the package doesn't bring it along.
+            found = re.fullmatch(r"(\S+) \(= (\S+)\)", part)
+            other, other_version = found.groups() if found else (part, "")
+            notice.add(f"Compiled into {name}", other, other_version,
+                       [texts / "debian" / f"{other}-{other_version.replace(':', '%3a')}.txt"])
+            notice.sources.add(f"debian {other} {other_version}")
     for file in sorted(COMMON.iterdir()):
         if not file.is_symlink():
             notice.add("Licences that Debian's packages refer to", file.name, "", [file])
@@ -83,9 +104,10 @@ def python_packages(notice: Notice, texts: Path):
         root = Path(str(dist.locate_file("")))
         files = [root / f for f in dist.files or []]
         licences = [f for f in files if "licenses" in f.parts and f.parent != root]
-        meta = dist.metadata
-        notice.add("Python packages", dist.name, dist.version, licences,
-                   meta.get("License-Expression") or meta.get("License") or "")
+        licence = dist.metadata.get("License-Expression") or dist.metadata.get("License") or ""
+        notice.add("Python packages", dist.name, dist.version, licences, licence)
+        if not licence or COPYLEFT.search(licence):
+            notice.sources.add(f"pypi {dist.name} {dist.version}")
         for file in files:
             if file.name.endswith(".cyclonedx.json"):
                 for part in json.loads(file.read_text())["components"]:
@@ -100,12 +122,14 @@ def python_packages(notice: Notice, texts: Path):
 
 
 def main():
-    texts, out = map(Path, sys.argv[1:])
+    texts, folder, version, commit = Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:]
+    if version != icetune.__version__:
+        sys.exit(f"the Dockerfile says version {version}, IceTune's code {icetune.__version__}")
     notice = Notice()
-    debian(notice)
+    debian(notice, texts)
     python(notice, texts)
     python_packages(notice, texts)
-    notice.write(out)
+    notice.write(folder, version, commit)
 
 
 if __name__ == "__main__":

@@ -441,8 +441,8 @@ paths:
         live streams), `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; IceTune redacts the capability
         in its logs. Live streams ignore Range. A restart of IceTune ends every stream URL, and an id it doesn't know
         gets 410 stream-ended like one that has ended. At most 4 responses may be open for one URL and 32 for one
-        client; another gets 429 rate-limited. At the client's limit, IceTune first ends the response whose listener has
-        taken nothing for longest, if that is at least a minute. HEAD doesn't count as use and doesn't open the source. The first byte comes within 25 seconds,
+        client; another gets 429 rate-limited. At the client's limit, IceTune first ends the response whose listener is
+        slowest: one that takes nothing, or less than 256 KiB in a minute. HEAD doesn't count as use and doesn't open the source. The first byte comes within 25 seconds,
         or the request fails with 502; a live stream that then falls silent for 30 seconds ends.
       security:
         - {}

@@ -33,7 +33,8 @@ HTTPS before it: tokens and stream addresses would otherwise cross the network i
 ## What is in it
 
 - **Base:** Python's image on Debian 13, fixed by digest for all architectures. IceTune is tested on x86_64 and arm64.
-- **Packages:** those in `requirements.txt`, each with its hash. pip is removed, because nothing is installed later.
+- **Packages:** those in `requirements.txt`, each with its hash. pip and apt are removed, because nothing
+  is installed later.
 - **Users:** IceTune runs as user 10001 without any rights. The runner starts as root with three rights, and its
   connectors have none. No program in the image runs with another user's rights (setuid).
 - **Read-only:** nothing in the image changes while it runs. What IceTune keeps is in the volumes `data` (clients,
@@ -55,16 +56,25 @@ Docker gives these three to every ordinary container, along with eleven more tha
 none. The ways without them are in [RUNNER.md](RUNNER.md#alternatives).
 
 **If the host doesn't allow this, no connector runs.** The runner checks its container before it does anything: user,
-rights, `no-new-privileges`, system-call filter, read-only root, no network, scratch folder. If one is wrong, it ends
-and names it in its log (`wrong setting: ...`). `/health` then says `failed` with 503, and lists answer 502. There is no
+rights, `no-new-privileges`, system-call filter, read-only root, no network, scratch folder, no other writable
+place. If one is wrong, it ends and names it in its log (`wrong setting: ...`). `/health` then says `failed` with 503, and lists answer 502. There is no
 switch to run connectors without protection.
 
-**One thing isn't checked:** a kernel that can't limit a container's memory, as on some Raspberry Pi systems until
-`cgroup_enable=memory` is set at boot. Each connector then still has its own limits, but nothing bounds all of them
-together; `docker info` warns about it.
+**What isn't checked,** so leave it as `compose.yaml` has it:
 
-A folder of your own instead of the volume `data` must belong to user 10001. IceTune refuses one it can't write to, and
-data that a newer IceTune wrote.
+- **Process and IPC namespaces.** With `pid: host` or `ipc: host`, connectors see more of the host.
+- **Further volumes that are read-only.** The runner refuses any other writable place, but connectors can read what you
+  mount.
+- **The number of processes** (`pids_limit`). Each connector still has its own limit of 32 threads.
+- **A system-call filter of your own.** The runner sees that there is one, not what it lets through.
+- **Memory on a kernel that can't limit it,** as on some Raspberry Pi systems until `cgroup_enable=memory` is set at
+  boot. Each connector then still has its own limits, but nothing bounds all of them together; `docker info` warns.
+
+Rootless Docker and Podman are untested. Connectors of your own can't be added yet; that comes with the 0.4 beta.
+
+A folder of your own instead of the volume `data` must belong to user 10001, with every file in it. If IceTune can't use
+it, or a newer IceTune wrote it, the log names the file, `/health` doesn't answer, and IceTune tries again every 10
+seconds.
 
 ## Third-party notice
 
@@ -76,17 +86,34 @@ is built, from what is installed. The build fails if a part has no licence text.
 docker compose run --rm --no-deps icetune cat /usr/share/licenses/icetune/THIRD-PARTY-NOTICES.txt
 ```
 
-Two things the script can't see: code that a package compiled in without saying so, and whether the links to the source
-are enough for the licences that ask for it. Look at both before the first image is published.
+It reads what Debian's packages say was compiled into them (`Built-Using`, `Static-Built-Using`), too. It can't see code
+that a package compiled in without saying so. The notice and the image's labels name IceTune's version and exact commit;
+`unknown` means that the image was built without naming one.
+
+## Sources for a release
+
+Each released image gets the source packages of what is in it as files beside the release, not only as links. The
+workflow `release-files` collects them, for both architectures, with IceTune's own source and checksums. It publishes
+nothing: the result is an artifact of its run, kept for three days.
+
+**For the owner to decide before the first release:**
+
+- whether to publish images at all, and where (planned: GitHub Container Registry);
+- where the source files lie. Beside the release on GitHub, they stay as long as the release does. They must stay at
+  least as long as the image can be downloaded;
+- whether the notice and these files are enough. This is a careful reading of the licences, not legal advice;
+- whether test images, which others could download as well, get the same files.
 
 ## With each release
 
 1. Raise the base image's version and digest and the address and hash of Python's licence text (`Dockerfile`).
 2. Raise `publicsuffixlist` and the other packages (`requirements.txt`).
 3. Add the licence texts the build then asks for (`licenses/README.md`).
+4. Raise the version in the `Dockerfile` and in `src/icetune/__init__.py`; the build fails if they differ.
+5. Build with `ICETUNE_COMMIT` set to the commit, and run `release-files` for the same commit.
 
 ## Test
 
 `tests/image/run.sh` builds the image, starts `compose.yaml`, lists, resolves and plays the fixture provider through the
-real runner, compares the notice with the packages, stops and starts the runner, opens its container in seven ways that it
+real runner, compares the notice with the packages, stops and starts the runner, opens its container in eight ways that it
 has to refuse, and starts everything again from its volumes. CI runs it on both architectures; nothing is pushed.

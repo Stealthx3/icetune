@@ -4,6 +4,7 @@
 and it belongs in the backup."""
 import hashlib
 import json
+import os
 import secrets
 import sqlite3
 from base64 import urlsafe_b64encode
@@ -18,16 +19,29 @@ SCOPES = ("catalogue", "stream", "download", "record", "import")
 VERSION = 1
 
 
-class NewerFile(Exception):
-    """A newer IceTune wrote this file, and this one could damage it."""
+class DataError(Exception):
+    """IceTune can't use its data folder or a file in it; the text says which, and what to do."""
 
 
 def connect(path: Path, schema: str) -> sqlite3.Connection:
+    owner = f"must belong to user {os.getuid()}, who runs IceTune"
+    if not os.access(path.parent, os.R_OK | os.W_OK | os.X_OK):
+        raise DataError(f"the data folder {path.parent} must exist and {owner.removeprefix('must ')}")
+    for file in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
+        if file.exists() and not os.access(file, os.R_OK | os.W_OK):
+            raise DataError(f"{file} {owner}")
+    try:
+        return _connect(path, schema)
+    except sqlite3.Error as err:
+        raise DataError(f"{path} can't be opened: {err}") from None
+
+
+def _connect(path: Path, schema: str) -> sqlite3.Connection:
     db = sqlite3.connect(path, timeout=5, autocommit=True)
     try:
         version, = db.execute("PRAGMA user_version").fetchone()
         if version > VERSION:
-            raise NewerFile(f"{path.name} was written by a newer version of IceTune. Use that version, or restore a "
+            raise DataError(f"{path} was written by a newer version of IceTune. Use that version, or restore a "
                             "backup from before it")
         db.execute("PRAGMA journal_mode = WAL")
         db.execute("PRAGMA synchronous = FULL")

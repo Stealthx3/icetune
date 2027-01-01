@@ -19,7 +19,7 @@ from icetune import __main__ as command
 from icetune import api, sdk
 from icetune import manifest as manifests
 from icetune.api import catalogue, problems, server, streams
-from icetune.api.store import Config, NewerFile, Register
+from icetune.api.store import Config, DataError, Register
 from icetune.connectors.fixture import library
 from icetune.runner import wire
 from icetune.runtime import supervisor
@@ -641,13 +641,37 @@ def test_an_older_icetune_leaves_newer_files_alone(tmp_path, monkeypatch):
         assert version == 1
         db.execute("PRAGMA user_version = 2")
         db.close()
-        with pytest.raises(NewerFile, match="newer version"):
+        with pytest.raises(DataError, match="newer version"):
             kept(tmp_path)
     with pytest.raises(SystemExit, match="newer version"):
         command.main(["client", "list"])
     monkeypatch.setenv("ICETUNE_DATA", str(tmp_path / "missing"))
-    with pytest.raises(SystemExit, match="wrong setting: the data folder"):
-        command.main([])
+    with pytest.raises(SystemExit, match="the data folder .*missing must exist"):
+        command.main(["client", "list"])
+
+
+def test_data_files_that_can_not_be_used_are_named(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(command, "RETRY", 0.05)
+    Config(tmp_path).close()
+    Register(tmp_path).close()
+    (tmp_path / "register.db").chmod(0o400)
+
+    async def test():
+        stop = asyncio.Event()
+        opening = asyncio.create_task(command.open_data(tmp_path, stop))
+        await asyncio.sleep(0.3)
+        assert caplog.text.count("not serving") == 1 and f"{tmp_path}/register.db must belong to user" in caplog.text
+        (tmp_path / "register.db").chmod(0o600)
+        config, register = await opening  # goes on by itself once that is put right
+        config.close()
+        register.close()
+        (tmp_path / "config.db").write_bytes(b"something else" * 100)
+        opening = asyncio.create_task(command.open_data(tmp_path, stop))
+        await until(lambda: "config.db can't be opened: file is not a database" in caplog.text)
+        stop.set()
+        assert await opening is None
+
+    asyncio.run(test())
 
 
 def test_ids_survive_a_restart(tmp_path):
