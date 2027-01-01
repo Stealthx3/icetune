@@ -298,8 +298,12 @@ class Gateway:
 
     def at_home(self, addresses: list[str]) -> bool:
         """Whether one of them is in the home network, as far as IceTune knows it."""
-        found = [ipaddress.ip_address(address) for address in addresses]
-        return any(urls.at_home(address) or self.own.holds(address) for address in found)
+        for text in addresses:
+            with contextlib.suppress(ValueError):  # not an address at all
+                address = ipaddress.ip_address(text)
+                if urls.at_home(address) or self.own.holds(address):
+                    return True
+        return False
 
     def passing(self, addresses: list[str], port: int) -> list[str]:
         """Of a name's addresses. Dropping the others is enough, because the connection goes to one of these."""

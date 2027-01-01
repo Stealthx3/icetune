@@ -7,10 +7,11 @@ import re
 import unicodedata
 from urllib.parse import unquote
 
-from icetune.addresses import BLOCKED_PORTS, DEFAULT_PORTS, Address, UrlError, at_home, fit, public, split
+from icetune.addresses import BLOCKED_PORTS, DEFAULT_PORTS, NAME, Address, UrlError, at_home, fit, public, split
 from icetune.manifest import Manifest
 
-__all__ = ["BLOCKED_PORTS", "DEFAULT_PORTS", "Address", "Redactor", "UrlError", "at_home", "check", "public", "split"]
+__all__ = ["BLOCKED_PORTS", "DEFAULT_PORTS", "NAME", "Address", "Redactor", "UrlError", "at_home", "check", "public",
+           "split"]
 
 
 def declared(manifest: Manifest, scheme, host, port, settings) -> bool:
