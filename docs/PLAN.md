@@ -14,8 +14,7 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [x] Spike: built-in code connectors run in the connector runner (31 Dec, `spike/connector-runner/README.md`)
 - [ ] Runner isolation test: the runner reaches only the gateway (by name and by address, the Docker host included),
       and one connector can't read another's settings, secrets or memory
-- [ ] IceTune Docker image: Python, read-only root filesystem; a third-party notice, with the licence text of the
-      Public Suffix List package (MPL-2.0) and where its source is
+- [ ] IceTune Docker image: Python, read-only root filesystem
 - [ ] Client API, OpenAPI, versioned in the URL (`/api/v1`): search, resolve, import, metadata, segments, downloads and
       recordings; the source format on every stream
 - [ ] A token per client
@@ -64,8 +63,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Health and quota status
 - [ ] Full admin panel: users, Connectors page with settings forms generated from each manifest, health, match review
 - [ ] Exit check: a download job relays a tagged file, resumes after an interruption where the source allows, leaves
-      nothing on IceTune's disk, converts FLAC to Opus with tags intact, and counts against the source's cap only once
-      the client confirms the save; a test ad segment is returned with its item; a second user sees only the
+      nothing on IceTune's disk, converts FLAC to Opus with tags intact, reserves the source's cap when it is made,
+      counts from the first audio byte sent and releases it only if none was; a test ad segment is returned with its item; a second user sees only the
       connectors they're allowed
 
 ## Platform gate (owner)
