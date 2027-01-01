@@ -1148,7 +1148,17 @@ def test_the_command_line(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("env", [{}, {"ICETUNE_ADMIN_ADDRESS": "0.0.0.0"}])
-def test_serving_from_start_to_stop(tmp_path, env):
+def test_serving_from_start_to_stop(tmp_path, env, monkeypatch):
+    kept = []
+
+    async def keep(_):
+        kept.append("began")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            kept.append("ended")
+
+    monkeypatch.setattr(command.Own, "keep", keep, raising=False)  # looks up the home's name, without any request
     control = str(tmp_path / "control.sock")
     launcher = Launcher(control)
     library.write(tmp_path / "extensions/fixture/fixtures")
@@ -1175,8 +1185,10 @@ def test_serving_from_start_to_stop(tmp_path, env):
             else:
                 async with http.get(f"http://127.0.0.1:{ready.result()[1]}/") as panel:
                     assert panel.status == 200 and "<title>IceTune" in await panel.text()
+            assert kept == ["began"]
             os.kill(os.getpid(), signal.SIGTERM)
             await serving
+        assert kept == ["began", "ended"]
 
     try:
         asyncio.run(main())
