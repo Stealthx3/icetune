@@ -1,0 +1,14 @@
+# Must be refused: a host given as an address, not a DNS name.
+manifest: 0
+id: broken
+name: Broken
+version: 0.1.0
+kind: code
+entry: broken:Broken
+api: "0.1"
+capabilities: [search]
+content: [track]
+license: MIT
+hosts:
+  - host: "10.0.0.1"  # pii-scan: allow (a private test address the schema must refuse)
+    purpose: Test
