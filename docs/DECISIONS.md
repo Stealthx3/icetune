@@ -89,3 +89,8 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
 - **2027-01-01** · decision · session (owner may veto) · `python -m icetune client` and `instance` manage clients and
   connector instances until the admin panel does; secret settings are refused there — _why:_ the API needs a first token,
   and a command line ends up in the shell's history
+- **2027-01-01** · decision · session (owner may veto) · The image is one layer, copied from the finished file system —
+  _why:_ pip and other removed parts would otherwise still be shipped in a layer below, and the third-party notice
+  wouldn't describe everything
+- **2027-01-01** · decision · session (owner may veto) · The isolation test runs on the image's own base and with the
+  runner settings of `compose.yaml`; a test compares them — _why:_ it should prove something about what ships
