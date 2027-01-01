@@ -95,5 +95,5 @@ for address in "$PRIVATE" "$METADATA" "$HOME_ADDRESS" "$NEAR"; do
   fi
 done
 timeout 200 docker exec egress-icetune python /work/tests/egress/drive.py || status=1
-docker logs egress-world 2>&1 | grep -v '^ready$' | tail -20
+docker logs egress-world 2>&1 | grep -v '^ready$' | tail -20 || true
 exit $status

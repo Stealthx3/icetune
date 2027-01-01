@@ -156,7 +156,7 @@ async def main():
           and time.monotonic() - began < 8, f"{time.monotonic() - began:.1f} s")
     for one in lines:
         await one.close()
-    print(f"\n{len(failed)} failed")
+    print(f"\n{len(failed)} failed", flush=True)
 
 
 sys.addaudithook(note)

@@ -2,7 +2,6 @@
 """Two connectors for the isolation test, loaded the way real ones are: a careless one and a hostile one."""
 import colorsys
 import ctypes
-import json
 import os
 import signal
 import socket
