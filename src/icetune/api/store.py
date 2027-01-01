@@ -37,7 +37,7 @@ VERSION = 3
 MAX_ENTRIES, SLACK = 1_000_000, 20_000  # room is made above the first, and above both nothing new comes in
 MAX_BYTES = 2 * 1024 ** 3
 EVERY = 5  # seconds between two lines in the log while tables change
-ROOM = 4  # how many times a file's size its change needs at most, the copy included (docs/ADMIN.md)
+ROOM = 3  # how many times a file's size its change needs at most, the copy included (docs/ADMIN.md)
 PIECE = 500  # entries removed at once, so that other jobs get in between
 
 
@@ -97,6 +97,7 @@ def _connect(path: Path, schema: str, upgrades: dict) -> sqlite3.Connection:
                 progress.at("making its indexes")
             run(db, schema)
             db.execute(f"PRAGMA user_version = {VERSION}")
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()  # the change may have left it as large as the file
     except BaseException:
         db.close()
         raise
@@ -398,13 +399,14 @@ class Register(Store):
     def __init__(self, folder: Path, connectors: dict[str, str] | None = None):
         """`connectors` are the instances' now. Entries from before version 3 get them."""
         def to_3(db, progress):
-            progress.at("changing its entries")
+            progress.at("adding columns")
             run(db, """
                 ALTER TABLE items ADD COLUMN connector TEXT NOT NULL DEFAULT '';
                 ALTER TABLE items ADD COLUMN art TEXT;
                 ALTER TABLE items ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE items ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE art ADD COLUMN connector TEXT NOT NULL DEFAULT ''""")
+            progress.at("changing its entries")
             whose = json.dumps(connectors or {})
             of = "connector = coalesce((SELECT value FROM json_each(:whose) WHERE key = instance), '')"
             db.execute(f"UPDATE art SET {of}", {"whose": whose})

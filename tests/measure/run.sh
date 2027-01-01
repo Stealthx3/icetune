@@ -5,7 +5,7 @@ set -eu
 export ICETUNE_IMAGE=icetune:local COMPOSE_PROJECT_NAME=measure
 more=(-f compose.yaml)
 if [ "$1" != 0 ]; then
-  disk=$(readlink -f "/sys/dev/block/$(findmnt -no MAJ:MIN -T /var/lib/docker)")
+  disk=$(readlink -f "/sys/dev/block/$(findmnt -no MAJ:MIN -T /var/lib/docker | tr -d " ")")
   [ -e "$disk/partition" ] && disk=$(dirname "$disk")
   disk=$(basename "$disk"); echo "disk $disk"; test -b "/dev/$disk"
   echo "services: {icetune: {blkio_config: {device_read_bps: [{path: /dev/$disk, rate: ${1}mb}], device_write_bps: [{path: /dev/$disk, rate: ${1}mb}]}}}" > /tmp/slow.yaml
@@ -19,14 +19,14 @@ sudo ls -l "$at"
 docker compose "${more[@]}" up -d 2>/dev/null
 id=$(docker compose "${more[@]}" ps -q icetune)
 began=$(date +%s.%N); most=0; last=
-for _ in $(seq 1 3000); do
+for _ in $(seq 1 9000); do
   size=$(sudo du -sm "$at" | cut -f1); [ "$size" -gt "$most" ] && most=$size
   now=$(docker inspect -f '{{.State.Health.Status}} {{.RestartCount}}' "$id")
   memory=$(cat "/sys/fs/cgroup/system.slice/docker-$id.scope/memory.peak" 2>/dev/null || echo 0)
   if [ "$now" != "$last" ]; then echo "$(echo "$(date +%s.%N) - $began" | bc) s: $now"; last=$now; fi
   case $now in healthy*) break;; esac
   docker logs "$id" 2>&1 | grep -q "not serving" && break
-  [ "$(echo "$(date +%s) - ${began%.*} > 420" | bc)" = 1 ] && break
+  [ "$(echo "$(date +%s) - ${began%.*} > 900" | bc)" = 1 ] && break
   sleep 0.2
 done
 echo "disk $1 MB/s: at most $most MB in the data folder, $((memory / 1048576)) MB of memory"

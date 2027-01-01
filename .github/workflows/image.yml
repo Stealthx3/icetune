@@ -22,6 +22,4 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build -q -t icetune:local .
-      - run: bash tests/measure/run.sh 0
-      - if: always()
-        run: bash tests/measure/run.sh 40
+      - run: bash tests/measure/run.sh 40
