@@ -15,6 +15,9 @@ It works once, for 15 minutes, and a new one replaces it. The command also says 
 The browser then stays signed in for 30 days after its last use, and for 90 days at most. For another device, either run
 the command again or press **Code for another device**.
 
+Safari can sign you out sooner: it deletes what a page has stored, such as this panel's key, after seven days of use
+without a visit to the page ([WebKit's rule](https://webkit.org/tracking-prevention/)). Then get a new code.
+
 Sign out single browsers, or all others, on the panel. To sign out all of them from the terminal:
 
 ```bash
@@ -43,10 +46,14 @@ With a setting that can't be right, such as `0.0.0.0`, the panel stays off and I
 affected.
 
 **An address that this server doesn't have stops everything, the music too.** Docker publishes the panel and the client
-API for the same container, and doesn't start it if it can't publish one of them. That happens after a typing mistake,
-when your router gives the server another address, or when the network isn't up yet as Docker starts. So give the server
-a fixed address in your router first. To get going again, correct `ICETUNE_ADMIN_ADDRESS` in `.env` or take the line out,
-and run:
+API for the same container, and doesn't start it if it can't publish one of them. There are two cases:
+
+- **The address is wrong,** after a typing mistake or because your router gave the server another one. Correct
+  `ICETUNE_ADMIN_ADDRESS` in `.env` or take the line out. A fixed address for the server in your router prevents this.
+- **The address is right, but the network wasn't up yet** when Docker started. A fixed address doesn't help here; starting
+  again does.
+
+In both cases, run this:
 
 ```bash
 docker compose up -d
@@ -60,6 +67,10 @@ docker compose up -d
 2. Set `ICETUNE_ADMIN_NAMES` to the host name.
 3. Open the page once. IceTune's log then says whose word it ignored, which is the proxy's address as IceTune sees it
    (often the Docker network's gateway). Set `ICETUNE_ADMIN_PROXY` to it.
+
+**If the proxy runs in a container of its own,** it can't reach the server's `127.0.0.1`. Put both on one Docker network,
+send the host name to `http://icetune:8741` instead, and give the proxy a fixed address there, so that
+`ICETUNE_ADMIN_PROXY` stays right.
 
 Until step 3 is done, signing in is refused, because the browser says `https` and IceTune saw `http`.
 

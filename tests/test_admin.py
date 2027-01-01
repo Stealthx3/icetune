@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import sqlite3
 
 import pytest
 from aiohttp import DummyCookieJar
@@ -18,7 +19,8 @@ from icetune.api.store import Config
 
 KEYED = manifests.check({**SHELF.data, "id": "keyed", "name": "Keyed", "instances": "multiple", "settings": [
     {"key": "key", "type": "secret", "label": "Key", "required": True},
-    {"key": "size", "type": "integer", "label": "Size", "default": 5}]})
+    {"key": "size", "type": "integer", "label": "Size", "default": 5},
+    {"key": "extra", "type": "secret", "label": "Extra"}]})
 OTHER = "http://evil.example"
 
 
@@ -438,6 +440,39 @@ def test_connectors(panel):
     panel(test)
 
 
+def test_an_optional_secret_can_be_removed(panel):
+    async def test(it):
+        SHELVES["one"] = OnShelf("a")
+        await it.sign_in()
+        values = {"key": "abcdefg", "extra": "hijklmn"}
+        await it.good("POST", "/api/instances", {"connector": "keyed", "id": "one", "settings": values})
+        status, said = await it.ask("PUT", "/api/instances/one", {"settings": {"key": None}})
+        assert status == 400 and said["fields"] == {"settings.key": "is required"}
+        await it.good("PUT", "/api/instances/one", {"settings": {"extra": None}})
+        assert it.it.config.instances()[0].settings == {"key": "abcdefg"}
+
+    panel(test)
+
+
+def test_errors_name_their_fields(panel):
+    async def test(it):
+        await it.sign_in()
+        new = {"connector": "keyed", "id": "one", "settings": {"key": "abcdefg"}}
+        await it.good("POST", "/api/instances", new)
+        for path, body, fields in (
+            ("/api/clients", {"name": " ", "scopes": ["stream"]}, {"name"}),
+            ("/api/clients", {"name": "x", "scopes": []}, {"scopes"}),
+            ("/api/instances", new, {"id"}), ("/api/instances", {**new, "id": "A"}, {"id"}),
+            ("/api/instances", {**new, "connector": "x"}, {"connector"}),
+            ("/api/instances", {**new, "id": "two", "name": "x" * 101}, {"name"}),
+            ("/api/instances", {**new, "id": "two", "settings": {"size": "x"}}, {"settings.key", "settings.size"}),
+        ):
+            status, said = await it.ask("POST", path, body)
+            assert status in (400, 409) and set(said["fields"]) == fields, said
+
+    panel(test)
+
+
 def test_changes_from_the_terminal_wait_for_a_restart(panel):
     async def test(it):
         await it.sign_in()
@@ -471,6 +506,34 @@ def test_an_instance_is_never_missing_while_it_changes(panel, monkeypatch):
         assert seen <= {(200, None), (502, "urn:icetune:problem:source-failed")}, seen
 
     panel(test)
+
+
+@pytest.mark.parametrize("fails", ["COMMIT", "INSERT"])
+def test_a_failed_change_leaves_no_transaction_open(tmp_path, fails):
+    """The client API uses the same connection, and would write into it without ever keeping anything."""
+    class Full:
+        def __init__(self, db):
+            self.db, self.broken = db, False
+
+        def execute(self, sql, *args):
+            if self.broken and sql.startswith(fails):
+                raise sqlite3.OperationalError("database or disk is full")
+            return self.db.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self.db, name)
+
+    config = Config(tmp_path)
+    admins = Admins(config)
+    code = admins.new_code(TERMINAL)
+    admins.db = Full(config.db)
+    admins.db.broken = True
+    with pytest.raises(sqlite3.OperationalError):
+        admins.sign_in(code, "Test")
+    assert not config.db.in_transaction
+    admins.db.broken = False
+    assert admins.sign_in(code, "Test")  # and the code isn't used up
+    config.close()
 
 
 def test_the_log_stays_small(tmp_path, monkeypatch):

@@ -20,6 +20,8 @@ h2 { font-size: 1.15rem; margin: 2rem 0 .25rem; }
 .ok::before { color: var(--good); }
 .failed::before { color: var(--bad); }
 .problem { color: var(--bad); }
+.list > li > .problem { flex-basis: 100%; }
+[aria-invalid=true] { border-color: var(--bad) !important; }
 form { display: grid; gap: .35rem; max-width: 30rem; margin: .75rem 0; justify-items: start; }
 input:not([type=checkbox]), select { font: inherit; width: 100%; padding: .45rem .6rem; border: 1px solid var(--line);
   border-radius: .35rem; background: Field; color: FieldText; }

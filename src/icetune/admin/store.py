@@ -59,10 +59,11 @@ class Admins:
         self.db.execute("BEGIN IMMEDIATE")
         try:
             yield
+            self.db.execute("COMMIT")  # may fail, too, such as on a full disk; the client API shares this connection
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:  # SQLite ends some failed ones itself
+                self.db.execute("ROLLBACK")
             raise
-        self.db.execute("COMMIT")
 
     # Codes. There is one at most, and a new one replaces it.
 
