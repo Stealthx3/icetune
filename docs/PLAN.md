@@ -60,6 +60,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       any changed text, choice or number asks for the stored secrets
 - [x] Admin M3U, PLS and XSPF playlists as the first real source (`docs/PLAYLISTS.md`), from an address or a folder of files.
       Playing their addresses comes with the stream endpoint
+- [ ] Before 0.4 (review of icetune#27): a limit on how many notes of a connector are taken in, as for log lines; and 200
+      playlist files with long texts can exceed the connector's 128 MB
 - [ ] Later for playlists: upload on the panel; search; playlists within playlists; HLS; the home network with the `lan`
       permission (0.4)
 - [x] Before audio is served to several people: read and write the databases outside the event loop, so that a slow disk

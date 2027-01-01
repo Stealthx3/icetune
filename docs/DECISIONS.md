@@ -210,8 +210,9 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   out is counted on the panel with its reason — _why:_ playlists are strangers' files, and an entry could otherwise open what
   only the home can reach
 - **2027-01-01** · decision · session (owner may veto) · An entry's id comes from its address without the parts that are tokens for
-  certain. If nothing else tells two entries apart, those parts count after all — _why:_ favourites should survive a new order
-  and a new token, but different entries must never become one
+  certain. If nothing else tells two entries apart, those parts count after all. An address that has such parts belongs to its
+  playlist — _why:_ favourites should survive a new order and a new token, but different entries must never become one, and
+  nobody may play with somebody else's token
 - **2027-01-01** · decision · session (owner may veto) · A connector can tell the administrator something on the panel (`note`) —
   _why:_ only it knows what it left out; the log alone would hardly be read
 - **2027-01-01** · decision · session (owner may veto) · In a list of all instances, one whose new entries find no room in the

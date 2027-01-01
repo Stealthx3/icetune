@@ -47,6 +47,7 @@ says it for each file:
 | outside the playlist's folder | `..` isn't allowed. Put the music into the folder |
 | with a user name or password in the address | Such an address can't be used in an entry |
 | that are playlists themselves or HLS streams | Entries that end in `.m3u`, `.m3u8`, `.pls` or `.xspf`. Add that playlist on its own. This version can't play HLS |
+| with a letter in the server's name that IceTune can't write | `ß`, for example. IceTune would reach another server than your browser. Write the name as `xn--…`, which converters on the internet show |
 | with the port of another service, that aren't http or https, with an address that can't be used | The address is wrong, or leads to this server itself or another special place |
 | without an address, where the file is damaged | The file is broken there |
 | over the limits | See below |
@@ -63,13 +64,16 @@ holds the token of a playlist with an `https` address.
 Apps know an entry by where it leads: a new order, a new title or another name for the file changes nothing, and a new address
 makes a new entry. An address that stands in a playlist twice is two entries. In two files it is the same one, with one title.
 
+**If an address holds a token, its entry belongs to its playlist.** The same address in another file is then another entry, so that
+nobody plays with somebody else's token. Renaming such a file makes new entries of these, and only of these.
+
 Some addresses hold a token that changes. Parts of the query that are one for certain, such as `token=`, `sig=` and `expires=`,
 don't count. **In these cases an entry becomes a new one each time the token changes,** and favourites in apps lose it:
 
 - the token is in the path, as in `https://radio.example.org/4f9a1c/live`, or has an unusual name;
 - two entries differ in nothing but their token.
 
-The titles never show an address. An entry without a title gets its server's name, or the file's.
+Titles, artists and albums never show an address. An entry without a title gets its server's name, or the file's.
 
 ## Limits
 

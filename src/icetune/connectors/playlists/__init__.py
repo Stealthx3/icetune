@@ -29,6 +29,7 @@ NESTED = "that are playlists themselves or HLS streams"
 LOGIN = "with a user name or password in the address"
 PORT = "with the port of another service"
 SCHEME = "that aren't http or https"
+LETTERS = "with a letter in the server's name that IceTune can't write, such as \u00df"
 UNFIT = "with an address that can't be used"
 REFUSED = {"home": HOME, "login": LOGIN, "port": PORT, "scheme": SCHEME}
 
@@ -41,6 +42,11 @@ FORMATS = {  # by the end of the name; what it doesn't say for certain stays "ot
 TOKEN = re.compile(r"(.*[_-])?(token|sig|signature|hmac|jwt|auth|key|apikey|secret|password|session|sid|expires|expiry|"
                    r"exp)", re.IGNORECASE)
 WINDOWS_PATH = re.compile(r"[A-Za-z]:[\\/]")
+# Python writes a server's name by the rules of 2003, which turn these into others or drop them: another server than the
+# one a browser opens.
+CHANGED = "\u00df\u1e9e\u03c2\u200c\u200d"
+MAX_HOST = 253  # no name is longer, and Python takes very long to write one that is
+TURNING = dict.fromkeys(map(ord, "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"))  # the direction of text
 WITH_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
@@ -97,8 +103,10 @@ class PlaylistsConnector(sdk.Connector):
     async def load_folder(self, reading):
         try:
             names = await self.context.list_files(self.folder)
-        except sdk.NotFound:
+        except sdk.NotFound as err:
             names = []
+            if str(err) != "no such file":
+                reading.failed.append(f"The folder can't be read: {err}")
         names = [n for n in names if n.lower().endswith(KINDS) and not n.startswith(".")]
         reading.more = max(0, len(names) - MAX_LISTS)
         for name in names[:MAX_LISTS]:
@@ -177,11 +185,11 @@ class Reading:
         if len(good) > room:
             left[reader.MANY] += len(good) - room
             good = good[:room]
-        keys = names([source for _, _, source in good])
+        keys = names([source for _, _, source in good], key)
         for key_, (n, entry, source) in zip(keys, good, strict=True):
             # The same address in two playlists is one item, so it has one title.
             self.tracks.setdefault(key_, Track(source, title_of(entry, source, n), live(entry, source), entry))
-        self.lists[key] = readable(found.title) or readable(title) or "Playlist", keys
+        self.lists[key] = shown(found.title) or shown(title) or "Playlist", keys
         self.left.update(left)
         if left and name:
             self.said.append(f"{name}: left out: {listed(left)}")
@@ -241,6 +249,10 @@ def web(place: str, base: str | None) -> sdk.Url:
         host = parts.netloc
         if not host.isascii() and "@" not in host:
             name, colon, port = host.partition(":")
+            if len(name) > MAX_HOST:
+                raise Left(UNFIT)
+            if any(c in name for c in CHANGED):
+                raise Left(LETTERS)
             host = name.encode("idna").decode() + colon + port
         # Written as browsers write it: people put spaces and umlauts into playlists.
         url = urlunsplit((parts.scheme, host, quote(parts.path, safe="/%:@!$&'()*+,;=~"),
@@ -267,18 +279,24 @@ def without_login(url: str) -> tuple[str, dict]:
 # Names that last
 
 
-def names(sources: list) -> list[str]:
+def names(sources: list, playlist: str) -> list[str]:
     """A key for each entry, from where it leads and not from its place in the list, so that another order changes
     nothing. Hashed, because an address may hold a token. Known tokens don't count, so that a new one doesn't make a new
-    item, unless nothing else tells two addresses of the list apart."""
+    item, unless nothing else tells two addresses of the list apart. But then the playlist counts: another one's token
+    may be somebody else's."""
     plain = [without_tokens(s.url) if isinstance(s, sdk.Url) else s.path for s in sources]
     forms = {}
     for source, short in zip(sources, plain, strict=True):
         forms.setdefault(short, set()).add(source.url if isinstance(source, sdk.Url) else short)
     seen, keys = Counter(), []
     for source, short in zip(sources, plain, strict=True):
-        text = source.url if isinstance(source, sdk.Url) and len(forms[short]) > 1 else short
-        kind = "url" if isinstance(source, sdk.Url) else "file"
+        kind, text = "file", short
+        if isinstance(source, sdk.Url):
+            kind = "url"
+            if len(forms[short]) > 1:
+                text = source.url
+            if source.url != short:
+                text += f" {playlist}"  # no address holds a space
         key = f"entry:{hashlib.sha256(f'{kind} {text}'.encode()).hexdigest()[:40]}"
         seen[key] += 1
         keys.append(key if seen[key] == 1 else f"{key}:{seen[key]}")  # the same address twice
@@ -286,9 +304,11 @@ def names(sources: list) -> list[str]:
 
 
 def without_tokens(url: str) -> str:
+    """The same text if there are none."""
     parts = urlsplit(url)
-    query = [pair for pair in parts.query.split("&") if not TOKEN.fullmatch(pair.partition("=")[0])]
-    return urlunsplit(parts._replace(query="&".join(query)))
+    pairs = parts.query.split("&")
+    kept = [pair for pair in pairs if not TOKEN.fullmatch(pair.partition("=")[0])]
+    return urlunsplit(parts._replace(query="&".join(kept))) if len(kept) < len(pairs) else url
 
 
 # What people see
@@ -299,21 +319,25 @@ def control(c: str) -> bool:
 
 
 def readable(text: str) -> str:
-    """Without control characters, and nothing at all if nobody could see it. Others that don't show stay: Persian and
-    some emoji need them."""
-    text = " ".join("".join(" " if control(c) else c for c in text).split())
+    """Without control characters and those that turn text round, and nothing at all if nobody could see it. Others that
+    don't show stay: Persian and some emoji need them."""
+    text = " ".join("".join(" " if control(c) else c for c in text.translate(TURNING)).split())
     return text if any(c.isprintable() for c in text) else ""
 
 
+def shown(text: str) -> str:
+    """Nothing if there is an address in it, which may hold a token."""
+    text = readable(text)
+    return "" if "://" in text else text
+
+
 def title_of(entry: reader.Entry, source, n: int) -> str:
-    """Never an address, which may hold a token."""
-    title = readable(entry.title)
-    if title and not WITH_SCHEME.search(title):
+    if title := shown(entry.title):
         return title
     if isinstance(source, sdk.Url):
         return f"{urlsplit(source.url).hostname} ({n})"
     name = source.path.rpartition("/")[2]
-    return readable(name.rpartition(".")[0]) or name
+    return readable(name.rpartition(".")[0]) or "File"
 
 
 def format_of(source) -> sdk.Format | None:
@@ -335,8 +359,8 @@ def playlist(key: str, title: str) -> sdk.Item:
 
 def item(key: str, track: Track) -> sdk.Item:
     entry = track.entry
-    artist = readable(entry.artist)
+    artist = shown(entry.artist)
     return sdk.Item(key, "station" if track.live else "track", track.title, artist or None, entry.duration,
                     live=track.live, playable=True, format=format_of(track.source),
-                    artists=[sdk.Artist(artist)] if artist else [], album=readable(entry.album) or None,
+                    artists=[sdk.Artist(artist)] if artist else [], album=shown(entry.album) or None,
                     track_number=entry.number)
