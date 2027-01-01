@@ -16,7 +16,7 @@ RUN pip install --quiet --disable-pip-version-check --no-cache-dir --no-deps --r
 FROM base AS assembled
 # Nothing is installed in a running container, so apt goes with what only it needs, and pip. So does every program that
 # runs as root for others.
-RUN dpkg --purge apt libapt-pkg7.0 sqv debian-archive-keyring libhogweed6t64 libnettle8t64 libxxhash0 libseccomp2 \
+RUN dpkg --purge apt libapt-pkg7.0 sqv debian-archive-keyring libhogweed6t64 libnettle8t64 libseccomp2 \
  && rm -rf /etc/apt /var/lib/apt \
  && rm -rf /usr/local/bin/pip* /usr/local/lib/python3.13/ensurepip /usr/local/lib/python3.13/site-packages/* \
  && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \

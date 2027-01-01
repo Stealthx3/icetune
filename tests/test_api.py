@@ -801,7 +801,7 @@ def test_when_a_stream_address_ends(lab, monkeypatch):
         assert stream["expires_at"] == stream["ends_at"] and stream["duration"] is None
         moved[0] += 23 * 3600
         assert (await it.ask(stream["url"], token=""))[0] == 200
-        moved[0] += 3600
+        moved[0] += 3601  # a second more, because sums of such numbers are rounded
         assert await it.problem(stream["url"], token="") == "stream-ended"
 
     lab(test)
