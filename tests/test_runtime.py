@@ -56,9 +56,7 @@ class FakeLauncher:
     def request(self, msg):
         answer, fds = {"id": msg["id"], "ok": True}, []
         if msg["op"] == "hello":
-            gateway = socket.socket()
-            answer |= {"protocol": 1, "slots": 32, "memory_mb": self.memory_mb}
-            fds = [gateway.detach()]
+            answer |= {"protocol": 2, "slots": 32, "memory_mb": self.memory_mb}
         elif msg["op"] == "start":
             ours, theirs = socket.socketpair()
             self.started.append(msg)

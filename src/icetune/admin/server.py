@@ -56,6 +56,15 @@ def text(data: dict, name: str, most: int = 100) -> str:
     return value
 
 
+def sends(manifest) -> dict | None:
+    """What to know before adding a connector that may return any address."""
+    if not manifest.open_hosts or not manifest.open_hosts.content:
+        return None
+    secret = any(s["type"] in ("secret", "url") for s in manifest.data.get("settings", []))
+    text = "This connector can make IceTune contact any public server, and so send anything it knows to anybody"
+    return {"text": text + (", its secrets included." if secret else "."), "loud": secret}
+
+
 # The first that fits: most browsers also name the ones they descend from.
 BROWSERS = (("Edg", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"), ("Chrome/", "Chrome"),
             ("CriOS/", "Chrome"), ("Safari/", "Safari"))
@@ -225,17 +234,24 @@ class Panel:
         return web.json_response({
             "version": icetune.__version__,
             "warning": None if request[SECURE] or self.reach.local else PLAIN,
+            "network": self.supervisor.gateway.own.warning() if self.reaching() else None,
             "runner": "ok" if self.supervisor.launcher else "failed",
             "scopes": SCOPES,
             "clients": [{"id": c.id, "name": c.name, "scopes": c.scopes} for c in self.config.clients()],
             "connectors": [{"id": m.id, "name": m.name, "summary": m.data.get("summary", ""), "multiple": m.multiple,
-                            "settings": m.data.get("settings", [])} for m in self.connectors.values()],
+                            "settings": m.data.get("settings", []), "sends": sends(m)}
+                           for m in self.connectors.values()],
             "instances": [self.shown(name, self.supervisor.instances.get(name), kept.get(name))
                           for name in dict.fromkeys([*kept, *self.supervisor.instances])],
             "sessions": [{"id": s.id, "browser": s.browser, "method": s.method, "created": s.created, "used": s.used,
                           "mine": s.id == session.id} for s in self.admins.sessions()],
             "log": self.admins.log(),
         })
+
+    def reaching(self) -> bool:
+        """Whether any instance may use the network."""
+        manifests = [instance.manifest for instance in self.supervisor.instances.values() if instance.manifest]
+        return any(m.hosts or m.open_hosts for m in manifests)
 
     def shown(self, name, instance, kept) -> dict:
         """Without secrets: only which of them are set. What the terminal changed counts after a restart, so an instance

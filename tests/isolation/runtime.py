@@ -9,9 +9,24 @@ from pathlib import Path
 from icetune import manifest as manifests
 from icetune.connectors.fixture import library
 from icetune.runtime.channel import CallError
+from icetune.runtime.gateway import Gateway
 from icetune.runtime.supervisor import Supervisor, built_in
 
 failed = []
+SIZE = 2 * 1024 * 1024
+
+
+class Canned:
+    """A way out that answers by itself; tests/egress has the real one."""
+
+    async def fetch(self, _args, piece):
+        for _ in range(8):
+            await piece(b"x" * (SIZE // 8))
+        return {"status": 200, "url": "https://api.example.org/a", "headers": {"x-a": "b"}}
+
+    async def close(self):
+        pass
+
 
 
 def check(name, ok, detail=""):
@@ -35,9 +50,11 @@ async def main():
     odd = manifests.check({
         "manifest": 0, "id": "odd", "name": "Odd", "version": "1.0.0", "kind": "code",
         "entry": "lab_sdk_connectors:Odd", "api": "0.1", "capabilities": ["search"],
-        "content": ["track"], "license": "MIT", "hosts": [],
+        "content": ["track"], "license": "MIT", "hosts": [{"host": "api.example.org", "purpose": "P"}],
         "resources": {"memory_mb": 64}})
-    async with Supervisor("/extensions") as supervisor:
+    gateway = Gateway()
+    gateway.line = lambda *_: Canned()
+    async with Supervisor("/extensions", gateway=gateway) as supervisor:
         fixture = supervisor.add("fixture", built_in()["fixture"])
         check("the fixture provider starts", await until(lambda: fixture.status == "ok"), fixture.problem or "ok")
         check("the runner says how much memory it has", supervisor.launcher.memory_mb == 512)
@@ -58,6 +75,8 @@ async def main():
 
         bad = supervisor.add("odd", odd, package="/work/tests")
         check("a second connector starts from its own package", await until(lambda: bad.status == "ok"))
+        answer = (await bad.search("fetch", [], 5)).items[0].title
+        check("it gets an answer that IceTune fetched", answer == f"200 b {SIZE}", answer)
         try:
             await bad.search("crash", [], 5)
             check("a crash fails the call", False)

@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Checks a URL a connector returned, before anything is done with it. The egress gateway (F2) checks again what only
-it can know: the address a name resolves to, and every redirect."""
+"""Checks an address as text, before anything is done with it: one that a connector asks for or returned, and one that a
+redirect leads to. The egress gateway (gateway.py) checks what the text can't say: where a name leads."""
 import base64
 import ipaddress
 import json
 import re
 import unicodedata
+from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit
 
 from icetune.manifest import DEFAULT_PORTS, Manifest
@@ -16,6 +17,19 @@ LOCAL = ("localhost", "local", "internal", "intranet", "lan", "home", "corp", "p
          "example", "onion", "alt")
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 REFUSED_V6 = [ipaddress.ip_network(n) for n in ("::/96", "64:ff9b:1::/48", "2001::/32")]
+GLOBAL_V6 = ipaddress.ip_network("2000::/3")  # the only range given out; Python also counts fec0::/10 as public
+# Python counts these as public: addresses that the next router answers to, the old 6to4 relays, and Azure's own service
+# for its machines.
+REFUSED_V4 = [ipaddress.ip_network(n) for n in (
+    "192.0.0.0/24",  # pii-scan: allow (a special range)
+    "192.88.99.0/24",  # pii-scan: allow (a special range)
+    "168.63.129.16/32")]  # pii-scan: allow (a fixed address, the same for everybody)
+# What browsers refuse, too (fetch.spec.whatwg.org, "bad port"): other services could take a request for commands.
+BLOCKED_PORTS = frozenset((
+    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109,
+    110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531,
+    532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060,
+    5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080))
 
 
 class UrlError(Exception):
@@ -30,8 +44,10 @@ def public(address) -> bool:
             carried = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
         if carried:
             return public(carried)
-        if any(address in network for network in REFUSED_V6):
+        if address not in GLOBAL_V6 or any(address in network for network in REFUSED_V6):
             return False
+    elif any(address in network for network in REFUSED_V4):
+        return False
     return address.is_global and not address.is_multicast
 
 
@@ -39,16 +55,36 @@ def declared(manifest: Manifest, scheme, host, port, settings) -> bool:
     """Whether the connector's own process may contact it, too."""
     for entry in manifest.hosts:
         rest = host.split(".", 1)[-1] if entry.host.startswith("*.") else host
-        if rest == entry.host.removeprefix("*.") and scheme in entry.schemes and port in entry.ports:
+        if rest == entry.host.removeprefix("*.") and fits(entry, scheme, port):
             return True
     opened = manifest.open_hosts
-    if not opened or not allowed(opened, scheme, port):
+    if not opened or not fits(opened, scheme, port):
         return False
-    return any(urlsplit(settings[key]).hostname == host for key in opened.settings if key in settings)
+    # Scheme and port, too: a password for an https address must not go to the same host over http.
+    return any((at.scheme, at.host, at.port) == (scheme, host, port)
+               for at in (split(settings[key]) for key in opened.settings if key in settings))
 
 
-def allowed(opened, scheme, port) -> bool:
-    return scheme in opened.schemes and (opened.ports is None or port in opened.ports)
+def fits(entry, scheme, port) -> bool:
+    """Each port belongs to its scheme: with http and https, 80 is for http only and 443 for https only."""
+    other = {DEFAULT_PORTS[s] for s in entry.schemes} - {DEFAULT_PORTS[scheme]}
+    return scheme in entry.schemes and (entry.ports is None or port in entry.ports and port not in other)
+
+
+@dataclass(frozen=True)
+class Address:
+    scheme: str
+    host: str
+    port: int
+    path: str
+    query: str
+
+
+def split(url: str) -> Address:
+    """Raises ValueError."""
+    parts = urlsplit(url)
+    port = DEFAULT_PORTS.get(parts.scheme) if parts.port is None else parts.port
+    return Address(parts.scheme, parts.hostname, port, parts.path or "/", parts.query)
 
 
 def check(manifest: Manifest, url, settings: dict, secrets: list[str]) -> bool:
@@ -56,15 +92,16 @@ def check(manifest: Manifest, url, settings: dict, secrets: list[str]) -> bool:
     if not isinstance(url, str) or not 1 <= len(url) <= 4096 or not re.fullmatch(r"[\x21-\x7e]+", url) or "\\" in url:
         raise UrlError("not an address")
     try:
-        parts = urlsplit(url)
-        scheme, host, port = parts.scheme, parts.hostname, parts.port
+        at = split(url)
+        scheme, host, port = at.scheme, at.host, at.port
     except ValueError:
         raise UrlError("not an address") from None
     if scheme not in ("http", "https") or not host:
         raise UrlError("must be an http or https address")
-    if "@" in parts.netloc:
+    if "@" in urlsplit(url).netloc:
         raise UrlError("must not hold a user name or password")
-    port = DEFAULT_PORTS[scheme] if port is None else port
+    if port in BLOCKED_PORTS:
+        raise UrlError("has a port that belongs to another service")
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
@@ -72,13 +109,13 @@ def check(manifest: Manifest, url, settings: dict, secrets: list[str]) -> bool:
         if not NAME.fullmatch(host) or host.rsplit(".", 1)[-1] in LOCAL:
             raise UrlError("must name a public host") from None
     else:
-        if not public(address):
+        if "%" in host or not public(address):
             raise UrlError("must not point at a private or special address")
     own = declared(manifest, scheme, host, port, settings)
     if own:
         return True
     opened = manifest.open_hosts
-    if not opened or not opened.content or not allowed(opened, scheme, port):
+    if not opened or not opened.content or not fits(opened, scheme, port):
         raise UrlError("is outside what the manifest declares")
     if any(holds(url, secret) for secret in secrets):
         raise UrlError("holds one of the instance's secrets")

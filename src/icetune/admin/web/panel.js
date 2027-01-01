@@ -138,6 +138,8 @@ async function refresh(poll = false) {
   $("version").textContent = state.version;
   $("warning").textContent = state.warning || "";
   $("warning").hidden = !state.warning;
+  $("network").textContent = state.network || "";
+  $("network").hidden = !state.network;
   $("runner").hidden = state.runner === "ok";
   part("scopes", state.scopes, showScopes);
   part("clients", state.clients, showClients);
@@ -315,6 +317,7 @@ function showAdding([connectors, used]) {
     let id = connector.id;
     for (let n = 2; state.instances.some((it) => it.id === id); n += 1) id = `${connector.id}-${n}`;
     rest.replaceChildren(make("span", { class: "quiet" }, connector.summary),
+      connector.sends ? make("p", { class: connector.sends.loud ? "loud" : "quiet" }, connector.sends.text) : "",
       make("label", { for: "adding-id" }, "Id"),
       make("input", { id: "adding-id", name: "id", value: id, required: true, pattern: "[a-z0-9][a-z0-9\\-]{0,63}",
         autocomplete: "off", "data-field": "id", "aria-describedby": "adding-id-help" }),

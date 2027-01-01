@@ -18,6 +18,7 @@ from icetune.runner.launcher import CONTROL
 from icetune.runtime import results, settings, urls
 from icetune.runtime.channel import CallError, Channel
 from icetune.runtime.files import Folder
+from icetune.runtime.gateway import Gateway
 
 logger = logging.getLogger("icetune.connectors")
 
@@ -57,6 +58,7 @@ class Instance:
         self.folder = Folder(supervisor.extensions / manifest.id)
         self.redact = urls.Redactor(self.secrets)
         self.checker = results.Checker(manifest, self.settings, self.secrets, self.log)
+        self.line = supervisor.gateway.line(manifest, self.settings, self.secrets)
         self.channel = None
         self.title = manifest.name  # what people see; the administrator may give it another one
         self.status, self.problem, self.starts = "starting", None, 0
@@ -96,7 +98,7 @@ class Instance:
             try:
                 sock = await launcher.start(self.name, self.manifest.entry, memory, self.package)
                 reader, writer = await asyncio.open_connection(sock=sock)
-                channel = Channel(reader, writer, self.folder, self.log, self.redact)
+                channel = Channel(reader, writer, self.folder, self.log, self.redact, self.line.fetch)
                 start = {"api": self.manifest.data["api"], "instance": self.name, "settings": self.settings}
                 task = asyncio.create_task(channel.run(start))
                 done, _ = await asyncio.wait([task, channel.ready], timeout=START_TIMEOUT,
@@ -143,6 +145,7 @@ class Instance:
         if self.task:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
+        await self.line.close()
         self.status, self.problem = "stopped", None
 
     def log(self, line):
@@ -227,7 +230,8 @@ def line_limit():
 
 
 class Supervisor:
-    def __init__(self, extensions, control=CONTROL):
+    def __init__(self, extensions, control=CONTROL, gateway: Gateway | None = None):
+        self.gateway = gateway or Gateway()
         self.extensions, self.control = Path(extensions), control
         self.instances = {}
         self.launcher = None

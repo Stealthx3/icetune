@@ -39,14 +39,9 @@ def test_denied_calls(machine):
         assert run(machine, number) == REFUSED
 
 
-def test_sockets(machine):
-    nr = call(machine, "socket")
-    cloexec_nonblock = 0o2004000
-    assert run(machine, nr, (2, 1)) == s.ALLOW
-    assert run(machine, nr, (2, 1 | cloexec_nonblock, 6)) == s.ALLOW
-    for protocol in (132, 262, 1, 255):  # SCTP, multipath TCP, ICMP, raw
-        assert run(machine, nr, (2, 1, protocol)) == REFUSED
-    for family, kind in [(1, 1), (1, 5), (10, 1), (2, 2), (2, 3), (16, 3), (17, 3), (38, 5), (40, 1)]:
+def test_no_socket_of_any_kind(machine):
+    nr = s.ARCHES[machine]["denied"]["socket"]
+    for family, kind in [(2, 1), (1, 1), (1, 5), (10, 1), (2, 2), (2, 3), (16, 3), (17, 3), (38, 5), (40, 1)]:
         assert run(machine, nr, (family, kind)) == REFUSED
 
 

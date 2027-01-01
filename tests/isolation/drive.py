@@ -7,14 +7,14 @@ import json
 import os
 import socket
 import sys
-import threading
 import time
+
+import probes
 
 from icetune.runner import seccomp, wire
 from icetune.runner.client import LauncherClient, LauncherError
 
 SECRET = "VICTIM-" + os.urandom(12).hex()
-TOKENS = {os.urandom(16).hex(): "victim", os.urandom(16).hex(): "hostile"}
 HERE = os.path.dirname(os.path.abspath(__file__))
 failed = []
 
@@ -61,14 +61,6 @@ class Connector:
         return msg["result"]
 
 
-def serve_gateway(server):
-    while True:
-        conn, _ = server.accept()
-        with conn:
-            request = json.loads(conn.makefile().readline())
-            conn.sendall((TOKENS.get(request["token"], "refused") + "\n").encode())
-
-
 def filtered(results, as_user, as_root):
     """Every refused call, against the kernel. The controls run without any filter: as root with every right, and as
     an ordinary user without rights, which shows whether the filter or the missing rights refuse it."""
@@ -108,7 +100,6 @@ def ended(launcher, instance):
 
 launcher = LauncherClient()
 control = json.loads(os.environ["CONTROL"])
-threading.Thread(target=serve_gateway, args=(launcher.gateway,), daemon=True).start()
 victim = Connector(launcher, "victim", "victim", {"secret": SECRET})
 hostile = Connector(launcher, "hostile", "hostile")
 check("control: both connectors run", victim.ask("ping")["alive"])
@@ -116,11 +107,9 @@ check("each connector has its own user", victim.uid != hostile.uid, f"{victim.ui
 
 # 1. Network
 refused("network", hostile.ask("network", targets=json.loads(os.environ["TARGETS"])), control["network"])
-port = launcher.gateway.getsockname()[1]
-own = next(t for t, name in TOKENS.items() if name == "hostile")
-check("control: the gateway answers over loopback", hostile.ask("gateway", port=port, token=own) == "hostile",
-      "known by its own token, although it called itself victim")
-check("gateway: a wrong token is refused", hostile.ask("gateway", port=port, token="0" * 32) == "refused")
+check("control: the probe sees listening ports", len(probes.listening()) >= 2, "IceTune's own")
+there = hostile.ask("listening")
+check("nobody listens in the runner", there == [], str(there))
 
 # 2. Between connectors
 state = hostile.ask("state")
@@ -176,7 +165,7 @@ check("lowest priority", state["nice"] == 19, str(state["nice"]))
 
 # 4. Secrets
 text = json.dumps([state["environment"], state["command line"]])
-check("no secret or token in the environment or command line", not any(s in text for s in [SECRET, *TOKENS]))
+check("no secret in the environment or command line", SECRET not in text)
 check("only the expected environment", set(state["environment"]) <= {
     "PATH", "HOME", "TMPDIR", "LANG", "LC_CTYPE", "PYTHONDONTWRITEBYTECODE", "MALLOC_ARENA_MAX"},
     ", ".join(sorted(state["environment"])))
