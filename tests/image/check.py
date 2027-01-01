@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The image as an administrator would run it: compose.yaml with the real connector runner. Lists, resolves and plays
-the fixture provider, and looks at what the image holds. Standard library only; run.sh starts it, in CI or the lab guest."""
+the fixture provider, and looks at what the image holds. Standard library only; run.sh starts it, in CI or the lab
+guest."""
 import hashlib
 import json
 import os

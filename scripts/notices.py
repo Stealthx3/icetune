@@ -84,7 +84,7 @@ def python_packages(notice: Notice, texts: Path):
         files = [root / f for f in dist.files or []]
         licences = [f for f in files if "licenses" in f.parts and f.parent != root]
         meta = dist.metadata
-        notice.add("Python packages", dist.name, dist.version, licences, meta["License-Expression"] or meta["License"])
+        notice.add("Python packages", dist.name, dist.version, licences, meta.get("License-Expression") or meta.get("License") or "")
         for file in files:
             if file.name.endswith(".cyclonedx.json"):
                 for part in json.loads(file.read_text())["components"]:

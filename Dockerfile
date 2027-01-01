@@ -21,6 +21,7 @@ RUN rm -rf /usr/local/bin/pip* /usr/local/lib/python3.13/ensurepip /usr/local/li
  && install -d -m 755 /run/icetune /scratch /usr/share/licenses/icetune
 COPY --from=packages /packages/ /usr/local/lib/python3.13/site-packages/
 COPY src/icetune/ /usr/local/lib/python3.13/site-packages/icetune/
+COPY schema/ /usr/local/lib/python3.13/site-packages/icetune/schema/
 COPY LICENSE /usr/share/licenses/icetune/
 COPY licenses/ /tmp/build/licenses/
 # Python's image brings only part of Python's licences; this is the whole text, for exactly this version.

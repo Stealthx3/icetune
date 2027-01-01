@@ -21,7 +21,9 @@ FORMAT = 0
 API = (0, 1)  # the connector API this IceTune serves
 BUILT_IN = frozenset({"fixture", "playlists"})
 RESERVED = BUILT_IN | {"icetune"}
-SCHEMA = Path(__file__).resolve().parents[2] / "schema" / "connector-manifest.v0.schema.json"
+SCHEMA_NAME = "schema/connector-manifest.v0.schema.json"
+# In the image it lies inside the package, in the repository beside src.
+SCHEMA = next((p for n in (0, 2) if (p := Path(__file__).resolve().parents[n] / SCHEMA_NAME).exists()), None)
 MAX_BYTES = 64 * 1024
 MAX_DEPTH = 16
 MAX_ENTRIES = 200  # in one list or mapping
