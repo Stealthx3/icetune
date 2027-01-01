@@ -238,6 +238,8 @@ def secret_settings(page, address, code, check, update):
     page.write("adding-key", key)
     page.find("//*[@class='loud' and contains(., 'its secrets included')]")
     check("browser: before adding, it says what a connector with open hosts can do", True)
+    page.run("document.getElementById('adding-quality').scrollIntoView()")  # Chrome draws only what was in view
+    time.sleep(0.5)
     page.look("secrets-1-adding")
     page.press("Add connector")
     page.find("//li[contains(., 'Test feed')]//*[contains(@class, 'ok')]", 30)

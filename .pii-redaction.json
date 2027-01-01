@@ -4,7 +4,11 @@
     "handle": "Stealthx3",
     "email": "6005279+Stealthx3@users.noreply.github.com"
   },
-  "allow": [],
-  "allowReasons": {},
+  "allow": [
+    "p%40ss@a.example.org"
+  ],
+  "allowReasons": {
+    "p%40ss@a.example.org": "a made-up login in a test, whose own allow comment one commit of icetune#21 missed"
+  },
   "skip": []
 }
