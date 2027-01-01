@@ -2,6 +2,7 @@
 """Checks what a connector answers. Nothing else in IceTune sees an answer before it went through here."""
 import re
 import unicodedata
+from dataclasses import dataclass
 
 from icetune import sdk
 from icetune.manifest import Manifest
@@ -17,6 +18,11 @@ OWN_HEADERS = {"host", "connection", "content-length", "transfer-encoding", "te"
 
 class ResultError(Exception):
     """The answer isn't what the connector API asks for."""
+
+
+@dataclass
+class Page(sdk.Page):
+    refused: bool = False  # whether it held entries and none of them was fit
 
 
 class Checker:
@@ -56,7 +62,7 @@ class Checker:
         )
         return item, problem
 
-    def page(self, data, limit: int) -> sdk.Page:
+    def page(self, data, limit: int) -> Page:
         data = mapping(data, "page")
         items = data.get("items")
         if not isinstance(items, list) or len(items) > limit:
@@ -75,7 +81,7 @@ class Checker:
             self.log(f"left out {len(bad)} of {len(items)} items; the first: {bad[0]}")
         if artless:
             self.log(f"left out the artwork of {len(artless)} items; the first: {artless[0]}")
-        return sdk.Page(good, key(data["next"], "next") if data.get("next") else None)
+        return Page(good, key(data["next"], "next") if data.get("next") else None, bool(bad) and not good)
 
     def stream(self, data) -> sdk.Stream:
         data = mapping(data, "stream")
@@ -93,6 +99,8 @@ class Checker:
             path = data.get("path")
             if not isinstance(path, str) or not 0 < len(path) <= 1000 or path[0] == "/" or ".." in path.split("/"):
                 raise ResultError("source: path must be inside the connector's folder")
+            if any(unicodedata.category(c) in ("Cc", "Cs") for c in path):  # Cs: half a character; can't be stored
+                raise ResultError("source: path must be readable text")
             return sdk.File(path)
         if kind == "url":
             try:

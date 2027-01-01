@@ -10,10 +10,11 @@ import traceback
 import uuid
 
 from aiohttp import web
+from aiohttp.web_protocol import RequestHandler
 
 import icetune
 from icetune import api, sdk
-from icetune.api.catalogue import Catalogue, compact
+from icetune.api.catalogue import Catalogue, compact, may
 from icetune.api.problems import Problem
 from icetune.api.store import Client, Config, Register
 from icetune.api.streams import Streams
@@ -24,6 +25,7 @@ logger = logging.getLogger("icetune.api")
 
 WHOLE = 25  # seconds until an answer has to begin, whatever it waits for
 STARTING = 30  # seconds in which a missing runner isn't a failure yet
+KEEP_ALIVE = 75  # seconds a connection may wait for its next request, or for its first
 MAX_BODY = 64 * 1024
 MAX_ART = 10 * 1024 * 1024
 TOKEN = re.compile(r"Bearer +(itk_[A-Za-z0-9_-]{43})", re.IGNORECASE)
@@ -75,7 +77,11 @@ async def body(request) -> dict:
             raise ValueError
         return dict(pairs)
 
-    if not (data := await request.read()):
+    try:
+        data = await request.read()
+    except web.RequestPayloadError:
+        raise Problem("invalid-request", "the body broke off") from None
+    if not data:
         return {}
     try:
         found = json.loads(data, object_pairs_hook=once)
@@ -169,8 +175,10 @@ class Api:
 
     async def connectors(self, _request, _client):
         return web.json_response({"connectors": [
-            {"instance": name, "connector": it.manifest.id, "name": it.title, "version": it.manifest.version,
-             "capabilities": it.manifest.data["capabilities"], "content": it.manifest.data["content"],
+            {"instance": name, "connector": it.connector, "name": it.title,
+             "version": it.manifest.version if it.manifest else "",
+             "capabilities": it.manifest.data["capabilities"] if it.manifest else [],
+             "content": it.manifest.data["content"] if it.manifest else [],
              "status": shown_status(it)} for name, it in self.supervisor.instances.items()]})
 
     async def search(self, request, client):
@@ -229,7 +237,7 @@ class Api:
         if format != "original":
             raise Problem("format-unavailable", "this version serves the original only")
         instance = self.supervisor.instances.get(known.instance)
-        if instance and "resolve" not in instance.manifest.capabilities:
+        if instance and not may(instance, "resolve"):
             raise Problem("no-source", "its connector can't play")
         stream = await self.catalogue.ask(known, lambda it: it.resolve(known.key))
         if isinstance(stream.source, sdk.Url):
@@ -275,6 +283,54 @@ async def problems(request, handler):
 
 
 async def common_headers(_request, response):
+    add_headers(response)
+
+
+def add_headers(response):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Server"] = "IceTune"
     response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+# Below the API. aiohttp answers some requests before any of the above sees them, in plain text, and quotes them in its
+# answer or the log. They can hold a token.
+
+
+class Connection(RequestHandler):
+    __slots__ = ()
+
+    def handle_error(self, request, status=500, exc=None, message=None):
+        if status >= 500:
+            logger.error("outside the API:", exc_info=exc)
+        else:
+            logger.debug("a malformed request: %s", type(exc).__name__)
+        if request.writer.output_size > 0:
+            raise ConnectionError("part of another answer was sent already")
+        problem = Problem("internal-error") if status >= 500 else Problem("invalid-request", "not a valid HTTP request")
+        response = add_headers(problem.response())
+        response.force_close()
+        return response
+
+
+class Connections(web.Server):
+    def __call__(self):
+        return Connection(self, loop=self._loop, **self._kwargs)
+
+
+class Runner(web.AppRunner):
+    """Serves the app. Without an access log: a stream's address is a key to it."""
+
+    def __init__(self, app, **kwargs):
+        super().__init__(app, **{"access_log": None, "keepalive_timeout": KEEP_ALIVE} | kwargs)
+
+    async def _make_server(self):
+        made = await super()._make_server()
+
+        async def handle(request):
+            if request.headers.get("Expect", "100-continue").lower() != "100-continue":
+                return add_headers(Problem("invalid-request", "Expect: only 100-continue is known").response())
+            return await made.request_handler(request)
+
+        return Connections(handle, request_factory=made.request_factory, loop=made._loop,
+                           handler_cancellation=made.handler_cancellation, **made._kwargs)

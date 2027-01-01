@@ -1,9 +1,9 @@
 # IceTune client API v1
 
-_Status: revision 5 (1 Jan 2027). Revision 4 was accepted on 31 Dec 2026 (icetune#4); revision 5 settles what the
-connector runtime left open, before the server is built._
+_Status: revision 6 (1 Jan 2027). Revision 4 was accepted on 31 Dec 2026 (icetune#4); revision 5 settled what the
+connector runtime left open, and revision 6 what the server's review found._
 _Description: [`openapi/icetune-api-v1.yaml`](../../openapi/icetune-api-v1.yaml) (OpenAPI 3.1.1), version
-`1.0.0-draft.5`._
+`1.0.0-draft.6`._
 
 ## Scope
 
@@ -30,6 +30,19 @@ Milestones fill it in:
 - favourites, play events and now playing;
 - the per-client holdings list (F4);
 - the wanted list (F4).
+
+## Revision 6: lists that aren't complete
+
+From the review of the server (icetune#12):
+
+- **`partial` stays.** Once an instance fails, or IceTune refuses every entry on one of its pages, each later page of
+  that list says `partial: true` and names the instance in `errors`. An app must not remove anything because a list that
+  was `partial` on any page doesn't have it. _Why:_ an app that looks at the last page only would take the gap for a
+  removal.
+- **A page whose entries are all refused** is such a gap, not a failed request: the source did answer.
+- **An instance that can't start** (its connector is missing, or its settings no longer fit) is `failed`, not gone. It is
+  named in `errors`, and its items answer 502 `source-failed` instead of 409 `no-source`.
+- **`q` with only spaces** is refused; the description says so now.
 
 ## Revision 5: what the runtime showed
 

@@ -22,8 +22,8 @@ from pathlib import Path
 
 from aiohttp import web
 
-from icetune.api.server import Api
-from icetune.api.store import SCOPES, Config, Register
+from icetune.api.server import Api, Runner
+from icetune.api.store import SCOPES, Config, NewerFile, Register
 from icetune.runner.launcher import CONTROL, INSTANCE
 from icetune.runtime import settings
 from icetune.runtime.supervisor import Supervisor, built_in
@@ -34,13 +34,17 @@ logger = logging.getLogger("icetune")
 def start_instances(config: Config, supervisor: Supervisor):
     connectors = built_in()
     for wanted in config.instances():
-        try:
-            instance = supervisor.add(wanted.id, connectors[wanted.connector], wanted.settings)
-            instance.title = wanted.name or instance.title
-        except KeyError:
-            logger.error("%s: there is no connector %s", wanted.id, wanted.connector)
-        except settings.SettingsError as err:
-            logger.error("%s: not started: %s", wanted.id, err)
+        manifest = connectors.get(wanted.connector)
+        title = wanted.name or (manifest.name if manifest else wanted.connector)
+        problem = f"there is no connector {wanted.connector}"
+        if manifest:
+            try:
+                supervisor.add(wanted.id, manifest, wanted.settings).title = title
+                continue
+            except settings.SettingsError as err:
+                problem = str(err)
+        logger.error("%s: can't start: %s", wanted.id, problem)
+        supervisor.add_unable(wanted.id, wanted.connector, manifest, title, problem)
 
 
 async def serve(data: Path, extensions: Path, address: str | None, port: int, control: str = CONTROL, ready=None):
@@ -52,8 +56,7 @@ async def serve(data: Path, extensions: Path, address: str | None, port: int, co
     try:
         async with Supervisor(extensions, control) as supervisor:
             start_instances(config, supervisor)
-            # No access log: a stream's address is a key to it.
-            runner = web.AppRunner(Api(config, register, supervisor).app(), access_log=None, shutdown_timeout=2)
+            runner = Runner(Api(config, register, supervisor).app(), shutdown_timeout=2)
             await runner.setup()
             try:
                 site = web.TCPSite(runner, address, port)
@@ -128,10 +131,16 @@ def main(argv=None):
     data = Path(os.environ.get("ICETUNE_DATA", "/data"))
     if not args.command:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-        asyncio.run(serve(data, Path(os.environ.get("ICETUNE_EXTENSIONS", "/extensions")),
-                          os.environ.get("ICETUNE_ADDRESS") or None, int(os.environ.get("ICETUNE_PORT", "8740"))))
+        try:
+            asyncio.run(serve(data, Path(os.environ.get("ICETUNE_EXTENSIONS", "/extensions")),
+                              os.environ.get("ICETUNE_ADDRESS") or None, int(os.environ.get("ICETUNE_PORT", "8740"))))
+        except NewerFile as err:
+            sys.exit(str(err))
         return
-    config = Config(data)
+    try:
+        config = Config(data)
+    except NewerFile as err:
+        sys.exit(str(err))
     try:
         (change_clients if args.command == "client" else change_instances)(config, args)
     except settings.SettingsError as err:

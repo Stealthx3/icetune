@@ -19,7 +19,7 @@ from icetune import __main__ as command
 from icetune import api, sdk
 from icetune import manifest as manifests
 from icetune.api import catalogue, problems, server, streams
-from icetune.api.store import Config, Register
+from icetune.api.store import Config, NewerFile, Register
 from icetune.connectors.fixture import library
 from icetune.runner import wire
 from icetune.runtime import supervisor
@@ -57,7 +57,7 @@ class Shelf(sdk.Connector):
 
     async def metadata(self, key):
         await self.act("metadata")
-        return sdk.Metadata(title=self.it.items[key].title, artists=["A"], year=2026)
+        return self.it.metadata or sdk.Metadata(title=self.it.items[key].title, artists=["A"], year=2026)
 
     async def search(self, query, kinds, limit, cursor):
         await self.act("search")
@@ -81,7 +81,7 @@ class Shelf(sdk.Connector):
 class OnShelf:
     def __init__(self, *titles):
         self.items = {t: sdk.Item(t, "track", t, playable=True) for t in titles}
-        self.acts, self.asked, self.streams = {}, [], {}
+        self.acts, self.asked, self.streams, self.metadata = {}, [], {}, None
 
 
 class Launcher(FakeLauncher):
@@ -96,6 +96,11 @@ class Launcher(FakeLauncher):
         self.end(msg["instance"], sock, "exited")
 
 
+class Http(TestServer):
+    async def _make_runner(self, **kwargs):
+        return server.Runner(self.app, **kwargs)
+
+
 class Lab:
     """IceTune's server with one client, and what a test needs around it."""
 
@@ -105,7 +110,7 @@ class Lab:
         self.client, self.token = config.add_client("Test", ["catalogue", "stream"])
 
     async def __aenter__(self):
-        self.http = TestClient(TestServer(self.api.app()))
+        self.http = TestClient(Http(self.api.app()))
         await self.http.start_server()
         return self
 
@@ -186,6 +191,8 @@ def test_the_server_serves_what_the_contract_says():
     assert {f"urn:icetune:problem:{name}" for name in problems.TYPES} <= set(declared)
     features = contract.SPEC["components"]["schemas"]["Version"]["properties"]["features"]["items"]
     assert set(server.FEATURES) <= set(features["x-extensible-enum"])
+    q = next(p for p in contract.SPEC["paths"]["/api/v1/search"]["get"]["parameters"] if p.get("name") == "q")
+    assert re.search(q["schema"]["pattern"], "a b") and not re.search(q["schema"]["pattern"], " \t\u00a0")
     assert server.FORMATS == set(contract.SPEC["components"]["schemas"]["OutputFormat"]["enum"])
     assert catalogue.KINDS == set(contract.SPEC["components"]["schemas"]["ItemKind"]["x-extensible-enum"])
 
@@ -354,6 +361,117 @@ def test_a_failure_never_looks_like_an_empty_list(lab):
     lab(test)
 
 
+def test_half_a_character_from_a_connector_costs_only_itself(lab):
+    async def test(it):
+        one, _ = await it.shelf("one"), await it.shelf("two", "b")
+        one.items = {"a": sdk.Item("a", "track", "a", art=sdk.File("a\ud800.png")), "c": sdk.Item("c", "track", "c")}
+        for path in ("/api/v1/search?q=x", "/api/v1/browse"):
+            page = await it.good(path)
+            assert sorted(i["title"] for i in page["items"]) == ["a", "b", "c"] and not page["partial"]
+            assert not any("art" in i for i in page["items"])
+        one.acts = {"search": sdk.ConnectorError("half \ud800 a character")}
+        page = await it.good("/api/v1/search?q=x")
+        assert "\\ud800" not in json.dumps(page) and page["errors"][0]["instance"] == "one"
+
+    lab(test)
+
+
+def test_what_fails_for_one_instance_is_that_instance_s_failure(lab, monkeypatch, caplog):
+    async def test(it):
+        await it.shelf("one", "a")
+        await it.shelf("two", "b")
+        remember = it.register.remember
+
+        def full(instance, seen):
+            if instance == "one":
+                raise sqlite3.OperationalError("database or disk is full")
+            return remember(instance, seen)
+
+        monkeypatch.setattr(it.register, "remember", full)
+        for path in ("/api/v1/search?q=x", "/api/v1/browse"):
+            page = await it.good(path)
+            assert [i["title"] for i in page["items"]] == ["b"] and page["partial"]
+            assert "disk" not in json.dumps(page) and "disk is full" in caplog.text
+
+    lab(test)
+
+
+def test_a_page_whose_entries_are_all_refused_is_reported(lab):
+    async def test(it):
+        one = await it.shelf("one")
+        bad = {n: sdk.Item(n, "track", "") for n in ("x", "y")}
+        one.items = bad
+        for path in ("/api/v1/search?q=x", "/api/v1/browse"):
+            page = await it.good(path)  # it answered, so this isn't a 502
+            assert page["items"] == [] and page["partial"] and page["errors"][0]["instance"] == "one"
+        one.items = {**bad, "z": sdk.Item("z", "track", "z")}
+        assert not (await it.good("/api/v1/search?q=x"))["partial"]  # a few bad ones are normal
+        page = await it.good("/api/v1/search?q=x&limit=2")
+        assert page["items"] == [] and page["partial"]
+        page = await it.good(f"/api/v1/search?q=x&limit=2&cursor={page['next']}")
+        assert [i["title"] for i in page["items"]] == ["z"] and page["partial"]
+
+    lab(test)
+
+
+def test_a_list_stays_partial_to_its_end(lab):
+    async def test(it):
+        one = await it.shelf("one", *(f"a{n}" for n in range(6)))
+        await it.shelf("two", *(f"b{n}" for n in range(6)))
+        for path, op in (("/api/v1/search?q=x&limit=2", "search"), ("/api/v1/browse?limit=2", "browse")):
+            one.acts = {}
+            page = await it.good(path)
+            assert not page["partial"] and "errors" not in page
+            one.acts, seen = {op: sdk.ConnectorError("down")}, []
+            while page["next"]:
+                page = await it.good(f"{path}&cursor={page['next']}")
+                seen.append(page["partial"])
+                assert page["partial"] == bool(page.get("errors"))
+            assert seen == sorted(seen) and seen[-1]
+
+    lab(test)
+
+
+def test_turns_go_on_from_page_to_page(lab):
+    async def test(it):
+        await it.shelf("one", *(f"a{n}" for n in range(4)))
+        await it.shelf("two", *(f"b{n}" for n in range(4)))
+        assert (await pages(it, "/api/v1/search?q=x&limit=3"))[0] == ["a0", "b0", "a1", "b1", "a2", "b2", "a3", "b3"]
+
+    lab(test)
+
+
+def test_instances_that_can_not_start_do_not_disappear(lab):
+    async def test(it):
+        two = await it.shelf("two", "b")
+        known, = it.register.remember("lost", [("k", {
+            "kind": "track", "title": "Old", "duration": None, "live": False, "playable": True, "browsable": False},
+            None)])
+        it.config.add_instance("lost", "no-such-connector", "Lost", {})
+        it.config.add_instance("odd", "fixture", None, {"path": "../x"})
+        command.start_instances(it.config, it.sup)
+        for path in ("/api/v1/search?q=x", "/api/v1/browse"):
+            page = await it.good(path)
+            assert page["partial"] and {e["instance"] for e in page["errors"]} == {"lost", "odd"}
+        assert (await it.good("/health"))["status"] == "degraded"
+        shown = {c["instance"]: c for c in (await it.good("/api/v1/connectors"))["connectors"]}
+        assert shown["lost"]["status"] == shown["odd"]["status"] == "failed"
+        assert (shown["lost"]["name"], shown["lost"]["connector"]) == ("Lost", "no-such-connector")
+        path = f"/api/v1/items/{known.id}"
+        item = await it.good(path)
+        assert item["title"] == "Old" and item["sources"] == []
+        assert await it.problem(f"{path}/metadata") == "source-failed"
+        assert await it.problem(f"{path}/resolve", "POST") == "source-failed"
+        two.acts = {"search": sdk.ConnectorError("down")}
+        assert await it.problem("/api/v1/search?q=x") == "source-failed"
+        await it.sup.remove("two")
+        assert await it.problem("/api/v1/browse") == "source-failed"
+        await it.sup.remove("lost")
+        assert await it.problem(f"{path}/metadata") == "no-source"
+
+    lab(test)
+
+
 def test_all_instances_are_asked_at_the_same_time(lab, monkeypatch):
     monkeypatch.setattr(catalogue, "EACH", 1)
 
@@ -386,6 +504,17 @@ def test_every_answer_begins_in_time(lab, monkeypatch):
     lab(test)
 
 
+def test_cursors_hold_ids_only(lab):
+    async def test(it):
+        await it.shelf("one", *(f"a{n}" + "x" * 400 for n in range(60)))
+        await it.shelf("two", *(f"b{n}" + "x" * 400 for n in range(60)))
+        await it.good("/api/v1/search?q=x&limit=50")
+        held = it.api.catalogue.cursors.of_client
+        assert held and "xxxx" not in repr(held)
+
+    lab(test)
+
+
 def test_cursors(lab, monkeypatch):
     async def test(it):
         shelf = await it.shelf("one", *(f"a{n}" for n in range(6)))
@@ -410,7 +539,8 @@ def test_cursors(lab, monkeypatch):
 
 
 @pytest.mark.parametrize("query", [
-    "search", "search?q=", "search?q=%20", "search?q=" + "x" * 201, "search?q=a&q=b", "search?q=a&limit=0",
+    "search", "search?q=", "search?q=%20", "search?q=%09%C2%A0",
+    "search?q=" + "x" * 201, "search?q=a&q=b", "search?q=a&limit=0",
     "search?q=a&limit=201", "search?q=a&limit=x", "search?q=a&limit=%D9%A5", "search?q=a&instance=A",
     "browse?parent=a%2Fb", "browse?parent=a&instance=one", "art/" + "a" * 32 + "?size=5", "items/a%20b",
 ])
@@ -486,6 +616,35 @@ def test_only_the_source_can_say_gone(lab):
         assert (await it.good(f"/api/v1/items/{id}"))["title"] == "a"
 
     lab(test)
+
+
+def test_metadata_with_everything(lab):
+    async def test(it):
+        shelf = await it.shelf("one")
+        shelf.items = {"a": sdk.Item("a", "track", "a", art=sdk.File("a.png"))}
+        shelf.metadata = sdk.Metadata(
+            "T", ["A", "B"], "Al", "AA", 1, 2, 2026, ["G"], "ZZZ992601001",
+            {"recording": "00000000-0000-4000-8000-000000000000"}, "CC0-1.0")
+        about = await it.good(f"/api/v1/items/{await it.first()}/metadata")
+        assert about["mbid"] and about["disc_number"] == 2 and about["art"][0]["url"].startswith("/api/v1/art/")
+
+    lab(test)
+
+
+def test_an_older_icetune_leaves_newer_files_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("ICETUNE_DATA", str(tmp_path))
+    for kept, name in ((Config, "config.db"), (Register, "register.db")):
+        kept(tmp_path).close()
+        kept(tmp_path).close()  # its own files are fine
+        db = sqlite3.connect(tmp_path / name)
+        version, = db.execute("PRAGMA user_version").fetchone()
+        assert version == 1
+        db.execute("PRAGMA user_version = 2")
+        db.close()
+        with pytest.raises(NewerFile, match="newer version"):
+            kept(tmp_path)
+    with pytest.raises(SystemExit, match="newer version"):
+        command.main(["client", "list"])
 
 
 def test_ids_survive_a_restart(tmp_path):
@@ -669,6 +828,26 @@ def test_at_most_four_responses_for_one_address(lab):
     lab(test)
 
 
+def test_a_client_s_open_responses_have_a_total(lab, monkeypatch):
+    monkeypatch.setattr(streams, "MAX_OPEN_CLIENT", 6)
+
+    async def test(it):
+        shelf = await it.shelf("one", "a")
+        shelf.streams["a"] = sdk.Stream(sdk.Held(), sdk.Format("mp3"), live=True)
+        path = f"/api/v1/items/{await it.first()}/resolve"
+        urls = [(await it.good(path, "POST"))["url"] for _ in range(3)]
+        responses = [await it.http.get(url) for url in urls[:2] for _ in range(3)]
+        assert [r.status for r in responses] == [200] * 6
+        assert await it.problem(urls[2], token="") == "rate-limited"
+        _, other = it.config.add_client("Other", ["stream"])
+        url = (await it.good(path, "POST", token=other))["url"]
+        for response in [*responses, await it.http.get(url)]:
+            assert response.status == 200
+            response.close()
+
+    lab(test)
+
+
 def test_a_live_stream_without_audio_fails_in_time(lab, monkeypatch):
     monkeypatch.setattr(streams, "FIRST_BYTE", 0.3)
 
@@ -679,6 +858,61 @@ def test_a_live_stream_without_audio_fails_in_time(lab, monkeypatch):
         for act in (5, sdk.ConnectorError("down")):
             shelf.acts = {"listen": act}
             assert await it.problem(url, token="") == "source-failed"
+
+    lab(test)
+
+
+# Below the API
+
+
+async def raw(it, data: bytes) -> tuple[bytes, bytes]:
+    """Head and body of the answer to bytes that no client library would send."""
+    reader, writer = await asyncio.open_connection(it.http.host, it.http.port)
+    writer.write(data)
+    async with asyncio.timeout(5):
+        head = await reader.readuntil(b"\r\n\r\n")
+        size = int(re.search(rb"Content-Length: (\d+)", head)[1])
+        answer = head, await reader.readexactly(size)
+    writer.close()
+    return answer
+
+
+def test_requests_that_are_not_http(lab, caplog):
+    async def test(it):
+        for data in (f"GET /health HTTP/1.1\r\nBroken {it.token}\r\n\r\n".encode(),
+                     f"GET /{it.token} {it.token} HTTP/9.x\r\n\r\n".encode(),
+                     f"GET /health HTTP/1.1\r\nAuthorization: Bearer {it.token}\0\r\n\r\n".encode(),
+                     b"GET /" + b"a" * 9000 + b" HTTP/1.1\r\n\r\n"):
+            head, body = await raw(it, data)
+            assert b" 400 " in head.split(b"\r\n")[0] and b"application/problem+json" in head and b"nosniff" in head
+            assert json.loads(body)["type"] == "urn:icetune:problem:invalid-request"
+            assert it.token.encode() not in body
+        known, = it.register.remember("one", [("k", {}, None)])
+        head, body = await raw(it, (
+            f"POST /api/v1/items/{known.id}/resolve HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {it.token}\r\n"
+            f"Transfer-Encoding: chunked\r\n\r\n{it.token}\r\n").encode())
+        assert b" 400 " in head.split(b"\r\n")[0] and b"application/problem+json" in head
+        assert it.token.encode() not in body
+        for path in ("/health", "/none"):
+            head, body = await raw(it, f"GET {path} HTTP/1.1\r\nHost: a\r\nExpect: {it.token}\r\n\r\n".encode())
+            assert b" 400 " in head.split(b"\r\n")[0] and b"application/problem+json" in head
+            assert it.token.encode() not in body
+        assert it.token not in caplog.text
+
+    lab(test)
+
+
+def test_idle_connections_close(lab, monkeypatch):
+    assert server.KEEP_ALIVE <= 75
+    monkeypatch.setattr(server, "KEEP_ALIVE", 0.3)
+
+    async def test(it):
+        for data in (b"", b"GET /hea", b"GET /health HTTP/1.1\r\nHost: a\r\n\r\n"):
+            reader, writer = await asyncio.open_connection(it.http.host, it.http.port)
+            writer.write(data)
+            async with asyncio.timeout(3):
+                await reader.read()
+            writer.close()
 
     lab(test)
 
@@ -723,11 +957,14 @@ def test_serving_from_start_to_stop(tmp_path):
     async def main():
         ready = asyncio.get_running_loop().create_future()
         serving = asyncio.create_task(command.serve(tmp_path, tmp_path / "extensions", "127.0.0.1", 0, control, ready))
-        async with asyncio.timeout(20), ClientSession(f"http://127.0.0.1:{await ready}") as http:
-            while (await (await http.get("/health")).json())["status"] != "ok":
+        headers = {"Authorization": f"Bearer {token}"}
+        async with asyncio.timeout(20), ClientSession(f"http://127.0.0.1:{await ready}", headers=headers) as http:
+            while (health := await (await http.get("/health")).json())["checks"]["instance:fixture"] != "ok":
                 await asyncio.sleep(0.05)
-            page = await (await http.get("/api/v1/browse", headers={"Authorization": f"Bearer {token}"})).json()
+            assert health["status"] == "degraded" and health["checks"]["instance:lost"] == "failed"
+            page = await (await http.get("/api/v1/browse")).json()
             assert [i["title"] for i in page["items"]] == ["Albums", "Artists", "Stations"]
+            assert page["partial"] and [e["instance"] for e in page["errors"]] == ["lost"]
             os.kill(os.getpid(), signal.SIGTERM)
             await serving
 

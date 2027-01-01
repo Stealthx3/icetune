@@ -2,6 +2,7 @@
 """Search, browsing and single items, over every connector instance."""
 import asyncio
 import dataclasses
+import logging
 import secrets
 import time
 from collections import OrderedDict
@@ -10,6 +11,8 @@ from icetune import sdk
 from icetune.api.problems import Problem
 from icetune.api.store import Known, Register
 from icetune.runtime.channel import CallError
+
+logger = logging.getLogger("icetune.api")
 
 KINDS = {"track", "album", "artist", "playlist", "station", "podcast", "episode", "folder"}
 EACH = 10  # seconds for each of several instances
@@ -30,12 +33,19 @@ def problem_of(err: CallError, instance: str) -> Problem:
     return Problem("source-failed", str(err), source=instance)
 
 
+def may(instance, capability: str, kinds=()) -> bool:
+    """Whether the instance could have something for this. One whose connector is missing could."""
+    about = instance.manifest
+    return not about or capability in about.capabilities and (not kinds or bool(set(kinds) & about.content))
+
+
 @dataclasses.dataclass(frozen=True)
 class Part:
-    """One instance's share of a list: entries that didn't fit into the last page, and where to go on."""
+    """One instance's share of a list: entries that didn't fit into the last page, and where to go on. It holds the
+    entries' ids only, because clients can leave many lists unfinished."""
 
     instance: str
-    items: tuple[dict, ...] = ()
+    items: tuple[str, ...] = ()
     next: str | None = None
     more: bool = True  # whether the instance has to be asked again
 
@@ -44,23 +54,24 @@ class Cursors:
     def __init__(self):
         self.of_client = {}
 
-    def add(self, client: str, query: tuple, parts: list[Part]) -> str:
+    def add(self, client: str, query: tuple, parts: list[Part], errors: dict) -> str:
+        """`errors` are the problem documents of the list so far, by instance."""
         mine = self.of_client.setdefault(client, OrderedDict())
         cursor = secrets.token_urlsafe(24)
-        mine[cursor] = (clock() + CURSOR_LIFE, query, parts)
+        mine[cursor] = (clock() + CURSOR_LIFE, query, parts, errors)
         if len(mine) > CURSORS:
             mine.popitem(last=False)
         return cursor
 
-    def get(self, client: str, query: tuple, cursor: str) -> list[Part]:
-        expires, made_for, parts = self.of_client.get(client, {}).get(cursor, (0, None, None))
+    def get(self, client: str, query: tuple, cursor: str) -> tuple[list[Part], dict]:
+        expires, made_for, parts, errors = self.of_client.get(client, {}).get(cursor, (0, None, None, None))
         if parts is None and any(cursor in theirs for theirs in self.of_client.values()):
             raise Problem("cursor-invalid")
         if expires <= clock():
             raise Problem("cursor-expired", "start the listing again")
         if made_for != query:
             raise Problem("cursor-invalid", "made for another query")
-        return parts
+        return parts, errors
 
 
 class Catalogue:
@@ -90,7 +101,7 @@ class Catalogue:
         available = available and instance is not None
         source = {"instance": known.instance, "playable": item["playable"], "downloadable": False, "live": item["live"]}
         if available:
-            source["connector"] = instance.manifest.id
+            source["connector"] = instance.connector
         if format:
             source["format"] = format
         if art:
@@ -149,18 +160,17 @@ class Catalogue:
             raise Problem("not-found", "no such connector instance") from None
 
     async def search(self, client: str, q: str, kinds: list[str], instance: str | None, limit: int, cursor):
-        if instance and "search" not in self.instance(instance).manifest.capabilities:
+        if instance and not may(self.instance(instance), "search"):
             raise Problem("invalid-request", "instance: it can't search")
         wanted = [k for k in kinds if k in KINDS]
         if kinds and not wanted:
             return {"items": [], "next": None, "partial": False}
         names = [name for name, it in self.supervisor.instances.items()
-                 if "search" in it.manifest.capabilities and instance in (None, name)
-                 and (not wanted or set(wanted) & set(it.manifest.content))]
+                 if instance in (None, name) and may(it, "search", wanted)]
 
         async def ask(name, next):
             page = await self.running(name).search(q, wanted, limit, next, timeout=EACH)
-            return sdk.Page([i for i in page.items if not wanted or i.kind in wanted], page.next)
+            return dataclasses.replace(page, items=[i for i in page.items if not wanted or i.kind in wanted])
 
         return await self.page(client, ("search", q, *sorted(kinds), instance), names, ask, limit, cursor, take_turns)
 
@@ -169,7 +179,7 @@ class Catalogue:
             self.instance(instance)
         if parent is None:
             names = [name for name, it in self.supervisor.instances.items()
-                     if "browse" in it.manifest.capabilities and instance in (None, name)]
+                     if instance in (None, name) and may(it, "browse")]
 
             async def ask(name, next):
                 return await self.running(name).browse(None, limit, next, timeout=EACH)
@@ -192,7 +202,8 @@ class Catalogue:
 
     async def page(self, client, query, names, ask, limit, cursor, arrange) -> dict:
         """One page of a list that several instances fill. `ask(instance, next)` gets a Page from one of them."""
-        parts = self.cursors.get(client, query, cursor) if cursor else [Part(name) for name in names]
+        parts, errors = self.cursors.get(client, query, cursor) if cursor else ([Part(name) for name in names], {})
+        errors = dict(errors)  # of the whole list: once a part is missing, the rest doesn't make it complete
         # The first page asks everyone. Later ones ask whoever's entries may be needed now and aren't here yet.
         due = {p.instance for p in (parts[:1] if cursor and arrange is one_after_another else parts)
                if p.more and len(p.items) < limit}
@@ -202,25 +213,33 @@ class Catalogue:
                 return part
             try:
                 page = await ask(part.instance, part.next)
+                items = tuple(k.id for k in self.remember(part.instance, page.items))
             except CallError as err:
                 return problem_of(err, part.instance)
             except Problem as problem:
                 return problem
-            items = tuple(self.shown(k) for k in self.remember(part.instance, page.items))
+            except Exception:  # such as a full disk; the other instances' entries may still be fine
+                logger.exception("a page of %s failed", part.instance)
+                return Problem("source-failed", "its entries couldn't be taken in", source=part.instance)
+            if page.refused:
+                errors[part.instance] = Problem(
+                    "source-failed", "IceTune refused every entry on a page", source=part.instance).document
             return Part(part.instance, part.items + items, page.next, page.next is not None)
 
         answers = await asyncio.gather(*(filled(part) for part in parts))
         failed = {p.instance: a for p, a in zip(parts, answers, strict=True) if isinstance(a, Problem)}
         parts = [Part(p.instance, p.items, None, False) if isinstance(a, Problem) else a
                  for p, a in zip(parts, answers, strict=True)]
-        if failed and len(failed) == len(due) and not any(p.items for p in parts):
+        if failed and len(failed) == len(due) and not any(p.items or p.more for p in parts):
             raise worst(list(failed.values()))
-        items, parts = arrange(parts, limit)
+        errors |= {name: problem.document for name, problem in failed.items()}
+        ids, parts = arrange(parts, limit)
         parts = [p for p in parts if p.items or p.more]
-        page = {"items": items, "next": self.cursors.add(client, query, parts) if parts else None,
-                "partial": bool(failed)}
-        if failed:
-            page["errors"] = [{"instance": name, "problem": p.document} for name, p in failed.items()]
+        items = [self.shown(known) for id in ids if (known := self.register.item(id)) and not known.gone]
+        page = {"items": items, "next": self.cursors.add(client, query, parts, errors) if parts else None,
+                "partial": bool(errors)}
+        if errors:
+            page["errors"] = [{"instance": name, "problem": document} for name, document in errors.items()]
         return page
 
 
@@ -234,16 +253,17 @@ def worst(problems: list[Problem]) -> Problem:
     return Problem("source-failed", "no connector could answer")
 
 
-def take_turns(parts: list[Part], limit: int) -> tuple[list[dict], list[Part]]:
-    left, items = [list(p.items) for p in parts], []
+def take_turns(parts: list[Part], limit: int) -> tuple[list[str], list[Part]]:
+    left, items, turn = [list(p.items) for p in parts], [], 0
     while len(items) < limit and any(left):
-        for mine in left:
-            if mine and len(items) < limit:
-                items.append(mine.pop(0))
-    return items, [dataclasses.replace(p, items=tuple(mine)) for p, mine in zip(parts, left, strict=True)]
+        if mine := left[turn]:
+            items.append(mine.pop(0))
+        turn = (turn + 1) % len(left)
+    rest = [dataclasses.replace(p, items=tuple(mine)) for p, mine in zip(parts, left, strict=True)]
+    return items, rest[turn:] + rest[:turn]  # the next page goes on with whose turn it is
 
 
-def one_after_another(parts: list[Part], limit: int) -> tuple[list[dict], list[Part]]:
+def one_after_another(parts: list[Part], limit: int) -> tuple[list[str], list[Part]]:
     items, rest = [], list(parts)
     for n, part in enumerate(parts):
         room = limit - len(items)

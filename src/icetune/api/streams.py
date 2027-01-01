@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -25,6 +26,7 @@ logger = logging.getLogger("icetune.api")
 IDLE = 30 * 60
 LIFE = 24 * 3600
 MAX_OPEN = 4  # responses at once for one address
+MAX_OPEN_CLIENT = 32  # and for all addresses of one client: a reader that stops reading holds its response for long
 MAX_STREAMS = 1000  # addresses for each client; the one unused for longest goes first
 FIRST_BYTE = 25
 CHUNK = 256 * 1024
@@ -67,6 +69,7 @@ class Entry:
 class Streams:
     def __init__(self, config, supervisor):
         self.config, self.supervisor, self.entries = config, supervisor, {}
+        self.open_of = Counter()  # responses for each client
 
     def add(self, client: str, instance, key: str, stream: sdk.Stream) -> dict:
         now = clock()
@@ -104,11 +107,15 @@ class Streams:
             return await serve(request, entry)
         if entry.open >= MAX_OPEN:
             raise Problem("rate-limited", f"{MAX_OPEN} responses are open for this address")
+        if self.open_of[entry.client] >= MAX_OPEN_CLIENT:
+            raise Problem("rate-limited", f"{MAX_OPEN_CLIENT} responses are open for this client")
         entry.open += 1
+        self.open_of[entry.client] += 1
         try:
             return await serve(request, entry)
         finally:
             entry.open -= 1
+            self.open_of[entry.client] -= 1
             entry.used = clock()
 
     def _headers(self, entry):
