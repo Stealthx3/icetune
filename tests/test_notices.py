@@ -1,15 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What scripts/notices.py makes of parts that Debian says it compiled into a package. The image has none now, so its
 own test can't show this."""
+import hashlib
 import importlib.util
+import json
 import types
 from pathlib import Path
 
 import pytest
 
-spec = importlib.util.spec_from_file_location("notices", Path(__file__).parents[1] / "scripts/notices.py")
-notices = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(notices)
+
+
+def script(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).parents[1] / f"scripts/{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+notices, sources = script("notices"), script("sources")
 
 
 @pytest.fixture
@@ -50,3 +59,34 @@ def test_a_part_without_a_text_stops_the_build(listing, fields):
 
 def test_without_any_the_package_stands_alone(listing):
     assert listing("", "")[1] == ["debian tool-source 1-1"]
+
+
+@pytest.mark.parametrize("licenses, licence, asks", [
+    ([{"expression": "MIT OR Apache-2.0"}], "MIT OR Apache-2.0", False),
+    ([{"license": {"id": "MPL-2.0"}}], "MPL-2.0", True),
+    ([{"license": {"id": "MIT"}}, {"license": {"name": "GNU LGPL"}}], "MIT AND GNU LGPL", True),
+    ([], "", True), (None, "", True)])
+def test_a_crate_that_may_be_copyleft_gets_its_source_listed(tmp_path, monkeypatch, licenses, licence, asks):
+    (tmp_path / "wheel.cyclonedx.json").write_text(json.dumps(
+        {"components": [{"name": "a", "version": "1.0", "licenses": licenses}]}))
+    dist = types.SimpleNamespace(name="wheel", version="2", metadata={"License": "MIT"}, locate_file=lambda _: tmp_path,
+                                 files=[Path("wheel.cyclonedx.json")])
+    monkeypatch.setattr(notices.importlib.metadata, "distributions", lambda: [dist])
+    notice = notices.Notice()
+    notices.python_packages(notice, tmp_path)
+    assert notice.sources == ({"crates a 1.0"} if asks else set())
+    assert ("Compiled into wheel", "a 1.0" + (f" ({licence})" if licence else "")) in notice.parts
+
+
+def test_a_crates_source_is_checked(monkeypatch):
+    data = b"the crate"
+    answers = {
+        "https://index.crates.io/so/me/some-crate": "\n".join(json.dumps(
+            {"vers": v, "cksum": hashlib.sha256(d).hexdigest()}) for v, d in (("1.0", data), ("2.0", b"x"))).encode(),
+        "https://static.crates.io/crates/Some-crate/Some-crate-1.0.crate": data,
+        "https://static.crates.io/crates/Some-crate/Some-crate-2.0.crate": data}
+    monkeypatch.setattr(sources, "get", answers.__getitem__)
+    assert sources.crates("Some-crate", "1.0") == {"Some-crate-1.0.crate": data}
+    for version, said in (("2.0", "not the file"), ("3.0", "doesn't have it")):
+        with pytest.raises(SystemExit, match=said):
+            sources.crates("Some-crate", version)

@@ -41,6 +41,18 @@ content when it was built. The full texts follow the list. Where the source of e
 """
 
 
+def copyleft(licence: str) -> bool:
+    """Whether a licence asks for the source, or may: without a word about it, the source is collected, too."""
+    return not licence.strip() or bool(COPYLEFT.search(licence))
+
+
+def crate_licence(part: dict) -> str:
+    """What a CycloneDX list says about one crate."""
+    given = (entry.get("expression") or entry.get("license", {}).get("id") or entry.get("license", {}).get("name")
+             for entry in part.get("licenses") or [])
+    return " AND ".join(filter(None, given))
+
+
 class Notice:
     def __init__(self):
         self.parts, self.texts, self.missing, self.sources = [], {}, [], set()
@@ -107,13 +119,15 @@ def python_packages(notice: Notice, texts: Path):
         licences = [f for f in files if "licenses" in f.parts and f.parent != root]
         licence = dist.metadata.get("License-Expression") or dist.metadata.get("License") or ""
         notice.add("Python packages", dist.name, dist.version, licences, licence)
-        if not licence or COPYLEFT.search(licence):
+        if copyleft(licence):
             notice.sources.add(f"pypi {dist.name} {dist.version}")
         for file in files:
             if file.name.endswith(".cyclonedx.json"):
                 for part in json.loads(file.read_text())["components"]:
-                    notice.add(f"Compiled into {dist.name}", part["name"], part["version"],
-                               [texts / "rust" / f"{part['name']}-{part['version']}.txt"])
+                    own, text = crate_licence(part), texts / "rust" / f"{part['name']}-{part['version']}.txt"
+                    notice.add(f"Compiled into {dist.name}", part["name"], part["version"], [text], own)
+                    if copyleft(own):
+                        notice.sources.add(f"crates {part['name']} {part['version']}")
                 notice.add(f"Compiled into {dist.name}", "Rust's standard library", "", [texts / "rust/std.txt"])
             elif any(p.endswith(".libs") for p in file.parts) and ".so" in file.name:
                 notice.add(f"Shipped inside {dist.name}", file.name, "", [])  # a library nobody has looked at yet

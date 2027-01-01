@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Puts together what goes beside a release of the image: the source packages of what is in it, and IceTune's own source.
 # It publishes nothing. The result is this run's artifact, and the release itself is the owner's step (docs/IMAGE.md).
+# Only a run started by hand on the release commit makes files for a release, named after that commit. A pull request
+# tries the same on its merge commit, which no release has, and calls them trial-files.
 name: release-files
 
 on:
@@ -26,6 +28,9 @@ jobs:
         run: |
           docker build --tag icetune:list --build-arg "ICETUNE_COMMIT=$(git rev-parse HEAD)" .
           docker run --rm icetune:list cat /usr/share/licenses/icetune/SOURCES.txt | tee "SOURCES-$(uname -m).txt"
+      - name: The image must name this very commit
+        run: |
+          docker run --rm icetune:list grep -Fx "Commit:  $GITHUB_SHA" /usr/share/licenses/icetune/THIRD-PARTY-NOTICES.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: list-${{ matrix.runner }}
@@ -51,12 +56,13 @@ jobs:
       - name: Pack them, with IceTune's own source
         run: |
           cp lists/SOURCES-*.txt files/sources/
+          git rev-parse HEAD | tee files/COMMIT
           git archive --format=tar.gz --prefix=icetune/ --output=files/icetune-source.tar.gz HEAD
           tar --create --file=files/third-party-sources.tar --remove-files --directory=files sources
           cd files && sha256sum -- * | tee SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-files
+          name: ${{ github.event_name == 'workflow_dispatch' && format('release-files-{0}', github.sha) || 'trial-files' }}
           path: files
           if-no-files-found: error
           retention-days: 3

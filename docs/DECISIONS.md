@@ -111,3 +111,10 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   licence would be one more thing to get wrong
 - **2027-01-01** · decision · session (owner may veto) · With data it can't use, IceTune names the file, keeps running
   without serving and tries again every 10 seconds — _why:_ ending would make Docker start it over and over
+- **2027-01-01** · decision · coordinating session (owner may veto) · The runner refuses the host's process and IPC
+  namespaces, and host folders in place of its own `/dev/shm` and `/dev/pts`, before it changes anything — _why:_ it
+  closes these places to other users, which would have taken shared memory away from the host's programs (review of
+  icetune#14)
+- **2027-01-01** · decision · coordinating session (owner may veto) · Files for a release come only from a run of
+  `release-files` started by hand on the release commit — _why:_ a pull request's run builds a merge commit that no
+  release has
