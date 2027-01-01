@@ -16,11 +16,16 @@ from icetune.admin import reach, server, store
 from icetune.admin.reach import Reach, ReachError
 from icetune.admin.store import TERMINAL, Admins
 from icetune.api.store import Config
+from icetune.runtime import gateway
 
 KEYED = manifests.check({**SHELF.data, "id": "keyed", "name": "Keyed", "instances": "multiple", "settings": [
     {"key": "key", "type": "secret", "label": "Key", "required": True},
     {"key": "size", "type": "integer", "label": "Size", "default": 5},
     {"key": "extra", "type": "secret", "label": "Extra"}]})
+NET = manifests.check({**SHELF.data, "id": "net", "name": "Net", "hosts": [
+    {"host": "api.example.org", "purpose": "P"}]})
+OPEN = manifests.check({**NET.data, "id": "open", "open_hosts": {"from": ["content"], "purpose": "P"}})
+LOUD = manifests.check({**OPEN.data, "id": "loud", "settings": KEYED.data["settings"]})
 OTHER = "http://evil.example"
 
 
@@ -70,7 +75,7 @@ def panel(lab, monkeypatch):  # noqa: F811
     def runner(test, **env):
         async def inner(it):
             admin = server.Panel(it.config, it.sup, Reach.of(env))
-            admin.connectors |= {"shelf": SHELF, "keyed": KEYED}
+            admin.connectors |= {"shelf": SHELF, "keyed": KEYED, "net": NET, "open": OPEN, "loud": LOUD}
             async with TestClient(Http(admin.app()), cookie_jar=DummyCookieJar()) as http:
                 await test(Browser(it, admin, http))
 
@@ -456,6 +461,40 @@ def test_an_optional_secret_can_be_removed(panel):
         assert status == 400 and said["fields"] == {"settings.key": "is required"}
         await it.good("PUT", "/api/instances/one", {"settings": {"extra": None}})
         assert it.it.config.instances()[0].settings == {"key": "abcdefg"}
+
+    panel(test)
+
+
+def test_what_a_connector_may_send(panel):
+    async def test(it):
+        await it.sign_in()
+        said = {c["id"]: c["sends"] for c in (await it.good("GET", "/api/state"))["connectors"]}
+        assert said["shelf"] is said["keyed"] is said["net"] is None
+        assert "send anything it knows to anybody" in said["open"]["text"] and not said["open"]["loud"]
+        assert "its secrets included" in said["loud"]["text"] and said["loud"]["loud"]
+
+    panel(test)
+
+
+def test_what_the_panel_says_about_the_network(panel):
+    async def test(it):
+        SHELVES["shelf"], SHELVES["net"] = OnShelf("a"), OnShelf("a")
+        await it.sign_in()
+
+        async def state():
+            found = await it.good("GET", "/api/state")
+            return found["network"], {i["id"]: i["problem"] for i in found["instances"]}
+
+        await it.good("POST", "/api/instances", {"connector": "shelf", "id": "shelf", "settings": {}})
+        assert (await state())[0] is None  # nothing that uses the network
+        await it.good("POST", "/api/instances", {"connector": "net", "id": "net", "settings": {}})
+        await until(lambda: it.it.sup.instances["net"].status == "ok")
+        warning, problems = await state()
+        assert "ICETUNE_OWN_NETWORKS" in warning and problems == {"shelf": None, "net": None}
+        it.it.sup.gateway.own = gateway.Own.of({"ICETUNE_OWN_NETWORKS": "x"})
+        warning, problems = await state()
+        assert "wrong setting" in warning and problems["shelf"] is None
+        assert "reaches nothing" in problems["net"] and "ICETUNE_OWN_NETWORKS" in problems["net"]
 
     panel(test)
 

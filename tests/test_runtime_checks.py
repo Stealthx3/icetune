@@ -133,6 +133,28 @@ def test_headers_go_to_the_connector_s_own_hosts_only():
 GOOD = {"key": "k", "kind": "track", "title": "T", "duration": 1.5, "playable": True}
 
 
+def test_only_the_x_headers_that_the_manifest_names():
+    def headers(m, **given):
+        return results.Checker(m, {}, []).location({
+            "type": "url", "url": "https://api.example.org/", "headers": {
+                k.replace("_", "-"): v for k, v in given.items()}}).headers
+
+    named = manifest(headers=["X-Api-Key", "X-App-Version"])
+    assert headers(named, x_api_key="k", X_App_Version="1", Accept="*/*")
+    for m, name in ((named, "X-Other"), (manifest(), "X-Api-Key"), (named, "X-Originating-IP"), (named, "X-ClientIP")):
+        with pytest.raises(results.ResultError, match="isn't allowed"):
+            headers(m, **{name: "k"})
+
+
+@pytest.mark.parametrize("name", [
+    "X-Forwarded-For", "X-Forward-For", "X-Originating-IP", "X-ClientIP", "X-Client-IP", "X-Override-URL", "X-Real-IP",
+    "X-Envoy-Original-Path", "X-Middleware-Subrequest", "X-Original-URL", "X-HTTP-Method-Override",
+    "Host", "X-", "X_A"])
+def test_headers_that_no_manifest_may_name(name):
+    with pytest.raises(manifests.ManifestError, match="headers"):
+        manifest(headers=[name])
+
+
 def test_control_a_good_item_passes():
     item = checker().item({**GOOD, "unknown": 1, "downloadable": True, "browsable": True})
     assert (item.title, item.duration, item.playable) == ("T", 1.5, True)

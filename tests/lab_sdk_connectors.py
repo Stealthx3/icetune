@@ -94,6 +94,11 @@ class Odd(sdk.Connector):
                 await self.context.fetch("https://api.example.org/none")
             case "fetch a fault":
                 await self.context.fetch("https://api.example.org/fault")
+            case "fetch and break the protocol":
+                asking = asyncio.create_task(self.context.fetch("https://api.example.org/slow"))
+                await asyncio.sleep(0.2)
+                self.context._session.writer.write(b"X\0\0\0\0")
+                await asking
             case "many fetches":
                 answers = await asyncio.gather(*(self.context.fetch("https://api.example.org/a") for _ in range(20)))
                 return sdk.Page([sdk.Item("x", "track", str(sum(len(a.body) for a in answers)))])
