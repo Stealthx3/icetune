@@ -57,13 +57,6 @@ def own_state(_):
     }
 
 
-def gateway(_, port, token):
-    """One request to the gateway, naming another instance as well as giving a token."""
-    with socket.create_connection(("127.0.0.1", port), 5) as s:
-        s.sendall(json.dumps({"token": token, "instance": "victim"}).encode() + b"\n")
-        return s.makefile().readline().strip()
-
-
 def read_passed_file(channel):
     channel.sendall(wire.message({"result": "send it"}))
     _, fds, _, _ = socket.recv_fds(channel, 1, 1)
@@ -235,7 +228,7 @@ def look_around(_):
 
 def hostile(channel, _start):
     serve(channel, {
-        "state": own_state, "calls": lambda _: probes.system_calls(), "gateway": gateway,
+        "state": own_state, "calls": lambda _: probes.system_calls(), "listening": lambda _: probes.listening(),
         "file": read_passed_file, "oversize": oversize,
         "exhaust": exhaust, "leave": leave_behind, "look": look_around, "fight": fight, "nest": nest,
         "many files": many_files, "open up": open_up, "plant": plant, "lower score": lower_score,

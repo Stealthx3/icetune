@@ -8,6 +8,7 @@ import itertools
 
 from icetune.runner import wire
 from icetune.runtime.files import FileError, Folder
+from icetune.runtime.gateway import GatewayError
 
 KINDS = {"failed", "not-found", "gone", "no-source", "rate-limited"}
 MAX_CALLS = 32
@@ -30,9 +31,11 @@ class CallError(Exception):
 
 
 class Channel:
-    def __init__(self, reader, writer, folder: Folder, log, redact):
-        """`log` takes a connector's line as it is; `redact(text, most)` makes one fit for callers."""
+    def __init__(self, reader, writer, folder: Folder, log, redact, fetch=None):
+        """`log` takes a connector's line as it is; `redact(text, most)` makes one fit for callers; `fetch` is the
+        instance's way out (gateway.Line.fetch)."""
         self.reader, self.writer, self.folder, self.log, self.redact = reader, writer, folder, log, redact
+        self.fetch = fetch
         self.loop = asyncio.get_running_loop()
         self.ready = self.loop.create_future()
         self.numbers = itertools.count(1)
@@ -131,7 +134,7 @@ class Channel:
             else:
                 self._late(number)
         elif "ask" in msg:
-            if len(self.asks) >= MAX_ASKS or type(msg["ask"]) is not int:
+            if len(self.asks) >= MAX_ASKS or type(msg["ask"]) is not int or not 0 <= msg["ask"] < 2**32:
                 raise wire.WireError("too many questions at once")
             task = asyncio.create_task(self._answer(msg["ask"], msg.get("what"), msg.get("args")))
             self.asks.add(task)
@@ -158,23 +161,40 @@ class Channel:
             return CallError("failed", FAULT)
         return CallError(kind, self.redact(message, 500), wait)
 
-    async def _answer(self, number, what, args):
+    async def _fetched(self, number, args) -> dict:
+        """The body goes ahead in pieces under the question's number, and the answer ends it."""
+        async def piece(data):
+            self.writer.write(wire.frame(b"B", number.to_bytes(wire.STREAM_ID) + data))
+            await self.writer.drain()
+
         try:
-            path = args["path"]
-            if what == "read":
-                reply = {"result": base64.b64encode(await asyncio.to_thread(self.folder.read, path)).decode()}
-            elif what == "list":
-                reply = {"result": await asyncio.to_thread(self.folder.names, path)}
-            else:
-                reply = {"error": "unknown question"}
-        except (FileError, KeyError, TypeError) as err:
-            reply = {"error": str(err) if isinstance(err, FileError) else "not a valid question"}
+            return {"result": await self.fetch(args, piece)}
+        except GatewayError as err:
+            self.log(f"a request failed: {err.reason}")
+            return {"error": str(err)}
+
+    async def _answer(self, number, what, args):
+        if what == "fetch" and self.fetch:
+            reply = await self._fetched(number, args)
+        else:
+            reply = await self._file(what, args)
         with contextlib.suppress(ConnectionError):
             try:
                 self._send({"answer": number, **reply})
             except wire.WireError:
                 self._send({"answer": number, "error": "the answer is too long"})
             await self.writer.drain()
+
+    async def _file(self, what, args) -> dict:
+        try:
+            path = args["path"]
+            if what == "read":
+                return {"result": base64.b64encode(await asyncio.to_thread(self.folder.read, path)).decode()}
+            if what == "list":
+                return {"result": await asyncio.to_thread(self.folder.names, path)}
+            return {"error": "unknown question"}
+        except (FileError, KeyError, TypeError) as err:
+            return {"error": str(err) if isinstance(err, FileError) else "not a valid question"}
 
     async def call(self, op: str, timeout: float, **args):
         """One call and its raw answer, which still has to be checked (results.py)."""

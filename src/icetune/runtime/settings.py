@@ -53,7 +53,8 @@ def wrong(setting, value):
     if kind == "url":
         try:
             parts = urlsplit(value)
-            fine = parts.scheme in ("http", "https") and parts.hostname and not re.search(r"\s", value)
+            fine = parts.scheme in ("http", "https") and parts.hostname and parts.port != 0
+            fine = fine and not re.search(r"\s", value)
         except ValueError:
             fine = False
         return None if fine else "must be an http or https address"

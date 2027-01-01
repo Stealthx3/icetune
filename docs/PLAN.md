@@ -42,12 +42,8 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [ ] Radio tuner: M3U and XMLTV radio lists in, one shared upstream connection per station, one M3U playlist out with
       a built-in XMLTV guide
 - [ ] Artwork behind an address: the register must not keep one that holds a key
-- [ ] Egress gateway, first part: declared and open hosts, address checks with pinning, and every redirect checked
-      again (the playlists connector needs them; ruling of 31 Dec). Each declared port belongs to its own scheme:
-      without `ports`, https goes to 443 only and http to 80 only. For a host with both schemes and its own `ports`, the
-      contract has to say first which port is whose. Before it uses `urls.public()`: accept only `2000::/3` of IPv6
-      (after the check for a carried IPv4 address), because Python counts `fec0::/10` as public. Settle whether a
-      connector's headers may go over `http` to the host of an `https` setting
+- [x] Egress gateway, first part (`docs/EGRESS.md`): declared and open hosts, address checks with pinning, and every
+      redirect checked again. Connectors ask over their channel; the runner's port is gone
 - [ ] Before any connector gets network access: the admin panel asks for a stored secret again when the address it goes
       to changes. Otherwise a stolen session could have it sent elsewhere (review of icetune#15)
 - [ ] Admin M3U, PLS and XSPF playlists as the first real source. Before it: treat a password inside a `url` setting as
@@ -90,6 +86,10 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       connectors they're allowed
 
 ## Before custom connectors (0.4)
+- [ ] **Gate:** the egress gateway runs in a process of its own without the data volume, so that hostile answers aren't
+      read beside tokens and secrets (security reading of 1 Jan 2027)
+- [ ] The review screen says of a connector with `content` that it can send anything it knows to anybody, its secrets
+      included, as the panel's form does now
 - [ ] A connector that brings the runner down is slowed like one that crashes: today the delays start anew when the
       runner itself dies
 - [ ] CPU shares per connector (ruling of 31 Dec), and with them slow starts under load: with six busy connectors a

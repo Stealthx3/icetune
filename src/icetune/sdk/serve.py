@@ -8,6 +8,7 @@ import itertools
 from icetune import sdk
 from icetune.runner import wire
 
+QUESTIONS = 8  # at once, as IceTune allows; more wait
 OPERATIONS = ("item", "metadata", "search", "browse", "resolve")
 
 
@@ -28,7 +29,8 @@ class Session:
         self.reader, self.writer = reader, writer
         self.tasks = {}  # IceTune's calls by id
         self.credits = {}  # audio pieces IceTune still takes, by call id
-        self.asked = {}  # our own questions by id
+        self.asked = {}  # our own questions by id: the future answer, the pieces that came ahead of it, and what fails
+        self.places = asyncio.Semaphore(QUESTIONS)
         self.numbers = itertools.count(1)
 
     def send(self, obj):
@@ -37,20 +39,35 @@ class Session:
     def log(self, text):
         self.send({"log": str(text)[:wire.TEXT]})
 
-    async def ask(self, what, **args):
-        number = next(self.numbers)
-        self.asked[number] = asyncio.get_running_loop().create_future()
-        self.send({"ask": number, "what": what, "args": args})
+    async def ask(self, what, error=sdk.NotFound, **args):
+        """The answer and the pieces that came with it. The place is free only when IceTune has answered, even if the
+        caller gave up before."""
+        await self.places.acquire()
+        number, future, pieces = next(self.numbers), asyncio.get_running_loop().create_future(), bytearray()
+        self.asked[number] = future, pieces, error
         try:
-            return await self.asked[number]
-        finally:
-            del self.asked[number]
+            self.send({"ask": number, "what": what, "args": args})
+        except BaseException:
+            self.answered(number)
+            raise
+        return await asyncio.shield(future), pieces
+
+    def answered(self, number):
+        self.places.release()
+        return self.asked.pop(number)[0]
 
     async def read_file(self, path):
-        return base64.b64decode(await self.ask("read", path=path))
+        return base64.b64decode((await self.ask("read", path=path))[0])
 
     async def list_files(self, path):
-        return await self.ask("list", path=path)
+        return (await self.ask("list", path=path))[0]
+
+    async def fetch(self, method, url, headers, body):
+        args = {"method": method, "url": url, "headers": headers}
+        if body is not None:
+            args["body"] = base64.b64encode(body).decode()
+        answer, pieces = await self.ask("fetch", sdk.ConnectorError, **args)
+        return sdk.Response(body=bytes(pieces), **answer)
 
     async def run(self, connector):
         start = asyncio.create_task(self.start(connector))
@@ -73,9 +90,14 @@ class Session:
         while True:
             try:
                 kind, length = wire.check_header(await self.reader.readexactly(wire.HEADER.size))
-                msg = wire.parse_message(await self.reader.readexactly(length))
+                payload = await self.reader.readexactly(length)
             except (asyncio.IncompleteReadError, ConnectionError):
                 return  # IceTune closed the channel
+            if kind == b"B":
+                if asked := self.asked.get(int.from_bytes(payload[: wire.STREAM_ID])):
+                    asked[1].extend(memoryview(payload)[wire.STREAM_ID :])
+                continue
+            msg = wire.parse_message(payload)
             if "call" in msg:
                 number = msg["id"]
                 task = asyncio.create_task(self.answer(connector, number, msg["call"], msg.get("args", {})))
@@ -87,9 +109,12 @@ class Session:
             elif "more" in msg:
                 if credit := self.credits.get(msg["more"]):
                     credit.release()
-            elif "answer" in msg and (future := self.asked.get(msg["answer"])) and not future.done():
+            elif "answer" in msg and msg["answer"] in self.asked:
+                error = self.asked[msg["answer"]][2]
+                future = self.answered(msg["answer"])
                 if "error" in msg:
-                    future.set_exception(sdk.NotFound(msg["error"]))
+                    future.set_exception(error(msg["error"]))
+                    future.exception()  # seen, even if the caller has given up
                 else:
                     future.set_result(msg["result"])
 

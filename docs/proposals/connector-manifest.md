@@ -101,10 +101,10 @@ IceTune.
 Admin playlists (F2's first real source), radio directories and podcast feeds point at hosts that nobody can list in
 advance. `open_hosts` declares where such hosts may come from:
 
-- `setting:<key>`: the host of a `url` setting, such as a playlist URL the administrator enters. The connector's own
-  process may contact it;
-- `content`: URLs inside items the source returns, such as a playlist's entries or a feed's enclosures. **Only IceTune
-  contacts these, never the connector's process** (next section).
+- `setting:<key>`: the host of a `url` setting, such as a playlist URL the administrator enters. The connector
+  itself may ask for it, with this scheme, host and port;
+- `content`: URLs inside items the source returns, such as a playlist's entries or a feed's enclosures. **The
+  connector can't ask for these and never sees the answers** (next section).
 
 It also declares the allowed `schemes` (default `https`) and `ports` (`any`, or a list), with a `purpose`. Open hosts
 are still public addresses only, unless `lan` is granted. A public IP address written in the URL is allowed here,
@@ -115,12 +115,11 @@ hexadecimal or single-number forms).
 
 | Request | Made by | Allowed hosts |
 | --- | --- | --- |
-| Searching, browsing, looking up an item, reading the playlist or feed itself | the connector's process, through the gateway | `hosts` and `setting:` hosts |
+| Searching, browsing, looking up an item, reading the playlist or feed itself | IceTune, when the connector asks with `fetch` | `hosts` and `setting:` hosts |
 | The audio (and art) behind a URL from `content` | IceTune, through the gateway | any public host, within `open_hosts`' schemes and ports |
 
 For `content`, the connector's `resolve` **returns the URL** and IceTune fetches it, under every guarantee below:
-- The gateway refuses the connector's process any host outside `hosts` and `setting:`, so it can't open a connection
-  to a content host. A radio directory's API key stays between the connector and the directory.
+- The gateway refuses the connector any host outside `hosts` and `setting:`, so it never talks to a content host. A radio directory's API key stays between the connector and the directory.
 - A URL a connector returns is untrusted input. IceTune checks its scheme, port and address like any other request, so
   a hostile `resolve` can't turn IceTune against the home network (`file://`, private addresses, IceTune's own ports).
 - IceTune sends the request without the connector's settings or secrets. Request headers that a connector adds to a
@@ -134,7 +133,8 @@ For `content`, the connector's `resolve` **returns the URL** and IceTune fetches
 **What this doesn't stop:** a hostile connector can write data, its secret included, into a URL it returns, and
 IceTune would send that when someone plays the item. IceTune refuses a returned URL on an open host that contains one
 of the instance's secret values, plainly or in a common encoding. That catches carelessness, not intent. The review
-screen therefore says, for every connector with `content`: "can make IceTune contact any public host".
+screen therefore says, for every connector with `content`, that it can send anything it knows to anybody, and says it
+more prominently when the connector has secrets.
 
 ### What the gateway guarantees
 
@@ -152,8 +152,7 @@ This is part of the contract, so connector authors and reviewers can rely on it:
    - cloud metadata names and addresses.
 
    A container can't see its host's networks. IceTune refuses the prefixes on its own interfaces, plus those in its
-   "own networks" setting. **IPv6 egress stays off until that setting names the host's IPv6 prefixes,** and start-up
-   validation says so. Docker's default network has no IPv6, so nothing is lost by default.
+   "own networks" setting. **IPv6 is off for now;** [`EGRESS.md`](../EGRESS.md) says what it would need.
 
    This holds whatever the name: `router.lan`, `nas.local`, a name under a wildcard DNS service that resolves to a
    private address, or a public name pointed at a home address. Only an instance granted `lan` may reach private
@@ -201,6 +200,7 @@ The schema can't express everything. The loader also refuses:
 - two settings with the same key, two choices with the same value, or a `minimum` above its `maximum`;
 - non-ASCII host names that aren't punycode;
 - wildcards on public suffixes;
+- `ports` on an entry of `hosts` with more than one scheme, because nothing would say which port is whose;
 - rate limits that name a host the manifest doesn't declare;
 - `setting:` references in `open_hosts` to a setting that doesn't exist or isn't a `url`;
 - `minimum`/`maximum` on anything but an `integer`, or a default outside them;
@@ -239,6 +239,8 @@ manifest says. This has its own loader test: Python's `jsonschema` accepts an id
 - IceTune fetches content URLs; the connector's process reaches only `hosts` and `setting:` hosts.
 - Secrets carry over only through a confirmed Update.
 - The address rules name NAT64, 6to4 and the host's own networks, and allow public IP addresses in open hosts.
+- The connector's own requests are made by IceTune, too, asked for over its channel (security reading of the gateway,
+  1 January 2027). Its process can open no connection at all.
 - Host, address and redirect checks are built in F2, because the playlists connector needs them. The rest of the
   gateway (rate limits, coalescing, backoff, circuit breakers) stays in F3.
 

@@ -27,7 +27,9 @@ FEED = {"feed": "https://feeds.example.com:8443/list"}
 @pytest.mark.parametrize("url, own", [
     ("https://api.example.org/a?b=c", True),
     ("https://eu.cdn.example.net/x", True),
-    ("https://feeds.example.com/other", True),
+    ("https://feeds.example.com:8443/other", True),
+    ("https://feeds.example.com/other", False),  # not the setting's port
+    ("http://feeds.example.com:8443/other", False),  # nor its scheme
     ("http://radio.example.com:8000/stream", False),
     ("http://8.8.8.8:8000/stream", False),  # pii-scan: allow (a public resolver's address)
     ("https://[2606:4700:4700::1111]/", False),  # pii-scan: allow (a public resolver's address)
@@ -41,6 +43,7 @@ def test_control_urls_that_pass(url, own):
 @pytest.mark.parametrize("url", [
     "file:///etc/passwd", "ftp://radio.example.com/", "gopher://radio.example.com/", "data:text/plain,x", "//x.org/",
     "", "https://", "https:///x", "radio.example.com", None, 5, "https://a b.org/", "https://a.org/\n",
+    "https://radio.example.com:25/", "http://radio.example.com:6667/", "https://radio.example.com:0/",
     "https://a.org\\@b.org/", "https://radio.example.com:99999/",
     "https://user:pass@radio.example.com/",  # pii-scan: allow (not an email address)
     "https://radio.example.com:x/", "http://localhost/", "http://localhost:8740/", "http://icetune:8740/",
@@ -71,6 +74,13 @@ def test_control_urls_that_pass(url, own):
     "http://[64:ff9b:1::a00:5]/",  # pii-scan: allow (a special address that must be refused)
     "http://[2002:a00:5::1]/",  # pii-scan: allow (a special address that must be refused)
     "http://[2001::1]/",  # pii-scan: allow (a special address that must be refused)
+    "http://192.0.0.9/",  # pii-scan: allow (a special address that must be refused)
+    "http://192.88.99.1/",  # pii-scan: allow (a special address that must be refused)
+    "http://168.63.129.16/",  # pii-scan: allow (a special address that must be refused)
+    "http://[fec0::1]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[4000::1]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[2606:4700:4700::1111%25eth0]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[2606:4700:4700::1111%eth0]/",  # pii-scan: allow (a special address that must be refused)
     "http://[fe80::1%25eth0]/",  # pii-scan: allow (a special address that must be refused)
 ])
 def test_refused_urls(url):
@@ -111,7 +121,11 @@ def test_headers_go_to_the_connector_s_own_hosts_only():
 
     assert headers("https://api.example.org/", {"X-Key": "k"}) == {"X-Key": "k"}
     assert headers("https://radio.example.com/", {"X-Key": "k"}) == {}
-    for bad in ({"Host": "x"}, {"Range": "x"}, {"A b": "x"}, {"A": "x\r\nB: y"}, {"A": 1}, ["A"]):
+    for bad in ({"Host": "x"}, {"Range": "x"}, {"X-Forwarded-For": "x"}, {"Forwarded": "x"},
+                {"Transfer-Encoding": "x"},
+                {"X-HTTP-Method-Override": "x"}, {"Accept-Encoding": "x"}, {"User-Agent": "x"}, {"Expect": "x"},
+                {"Unheard-Of": "x"}, {"X-Key": "a", "x-key": "b"}, {f"X-{n}": "x" * 1000 for n in range(9)},
+                {"A b": "x"}, {"A": "x\r\nB: y"}, {"A": 1}, ["A"]):
         with pytest.raises(results.ResultError):
             headers("https://api.example.org/", bad)
 
@@ -207,7 +221,8 @@ def test_settings():
     full = {"n": 5, "s": "secret", "b": False, "c": "x", "u": "https://a.example.org/", "p": "a/b"}
     assert settings.resolve(m, full) == full and settings.secrets(m, full) == ["secret"]
     for bad in ({}, {"s": ""}, {"n": 6}, {"n": True}, {"n": "2"}, {"b": 1}, {"c": "y"}, {"u": "file:///x"}, {"u": "x"},
-                {"u": "http://["}, {"p": "/a"}, {"p": "a/../.."}, {"s": "a\nb"}, {"z": 1}):
+                {"u": "http://["}, {"u": "http://a.example.org:99999/"},
+                {"u": "http://a.example.org:0/"}, {"p": "/a"}, {"p": "a/../.."}, {"s": "a\nb"}, {"z": 1}):
         with pytest.raises(settings.SettingsError) as caught:
             settings.resolve(m, ({"s": "secret"} if bad and "s" not in bad else {}) | bad)
         assert "secret" not in str(caught.value)

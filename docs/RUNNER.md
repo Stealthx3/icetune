@@ -17,8 +17,8 @@ do. Code: [`src/icetune/runner`](../src/icetune/runner); proof: [`tests/isolatio
   free again only once its folder is empty; a cleaning that fails is tried again.
 - **Only its own code.** IceTune names the connector's own package directory when it starts one. It comes after the
   standard library and before the image's other packages, and no other connector's directory is added.
-- **No network at all** (`network_mode: none`). The launcher opens the gateway's port on the runner's own loopback and
-  hands the open socket to IceTune, which answers there. IceTune's admin and client APIs, the Docker host, Docker's
+- **No network at all** (`network_mode: none`), and the system-call filter refuses every socket. What a connector wants from
+  its source it asks IceTune for over its channel ([EGRESS.md](EGRESS.md)). IceTune's admin and client APIs, the Docker host, Docker's
   resolver, the home network and the internet don't exist from inside, by name or by address.
 - **No control port.** IceTune commands the launcher over a Unix socket on a volume the two containers share. File
   rights and the caller's user id decide who may connect.
@@ -26,8 +26,6 @@ do. Code: [`src/icetune/runner`](../src/icetune/runner); proof: [`tests/isolatio
   (what goes through it: [CONNECTOR-API.md](CONNECTOR-API.md)).
   Settings, secrets and audio go through it, never through the launcher, a command line or the environment. A
   connector can't pose as another, because it only holds its own end.
-- **The gateway will know connectors by token.** They share one address, so IceTune will give each its own random token
-  over its channel. This comes with the gateway (F2); until then a connector has no token and no network.
 - **Files:** the extensions volume's data isn't mounted in the runner. IceTune reads a file from the connector's own
   folder and sends its content, at most 512 KiB.
 - **The launcher refuses to start** in a container that is less closed than this, and names the wrong setting.
@@ -44,7 +42,7 @@ kernel's own headers; its control is a container without any filter, because Doc
 | IceTune's admin and client APIs, the Docker host's bridge addresses, a public host, the cloud metadata address, DNS | name, IPv4 and IPv6 address, direct DNS queries |
 | The launcher's memory, environment, open files, limits and priority; sending it signals | `/proc`, system calls |
 | Another connector's memory, environment, open files, scratch folder, port; sending it signals | `/proc`, system calls, file access |
-| Getting rights back, opening ports, other socket types, shared memory, tracing, terminals, larger pipes | direct calls |
+| Getting rights back, opening ports, sockets of any type, shared memory, tracing, terminals, larger pipes | direct calls |
 | Being spared when memory runs out, by lowering its own score | `/proc` |
 | Leaving a crashed connector's memory with the host's crash handler | a segmentation fault |
 | Replacing another connector's modules, or the standard library's | a package that ships the same names |
@@ -85,7 +83,6 @@ address.
 - **Thread limits count per user id on the whole host,** so two IceTunes on one host share them.
 - **A connector can't run programs.** See below.
 - **One kernel.** A kernel flaw that breaks out of a container breaks this too.
-- IceTune has to limit gateway connections that haven't shown a token; that comes with the gateway.
 - Tested with Docker 28 on GitHub's Ubuntu machines (x86_64 and arm64), and with Debian 13's own Docker 26 and kernel
   6.12 in a virtual machine (x86_64). Rootless Docker and Podman aren't tested.
 

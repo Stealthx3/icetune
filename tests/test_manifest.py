@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from icetune import manifest as m
+from icetune.runtime import urls
 
 EXAMPLES = Path(__file__).parents[1] / "examples" / "connectors"
 GOOD = """\
@@ -254,3 +255,9 @@ def test_every_problem_is_listed():
 def test_ports_follow_the_schemes():
     loaded = m.load(changed(hosts="[{host: a.example.org, schemes: [https, http], purpose: P}]").encode())
     assert loaded.hosts[0].ports == (80, 443)
+    settled = [(scheme, port) for scheme in ("https", "http") for port in (80, 443, 8080)
+               if urls.fits(loaded.hosts[0], scheme, port)]
+    assert settled == [("https", 443), ("http", 80)]
+    with pytest.raises(m.ManifestError, match="exactly one scheme"):
+        m.load(changed(hosts="[{host: a.example.org, schemes: [https, http], ports: [8080], purpose: P}]").encode())
+    assert m.load(changed(hosts="[{host: a.example.org, schemes: [http], ports: [8080], purpose: P}]").encode())
