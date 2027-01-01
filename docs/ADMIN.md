@@ -105,7 +105,17 @@ Until step 3 is done, signing in is refused, because the browser says `https` an
 - **Every change** must come from the panel's own page (`Origin`), and every request must use one of its own host names
   (`Host`), so that a foreign web page can't reach it through your browser.
 - **Apps' tokens** don't open the panel, and a panel session doesn't open the client API.
-- **Secret settings** of connectors are never shown again, only that they are set. They lie in `config.db` on the data
+- **Secret settings** of connectors are never shown again, only that they are set. An address with a password or key in it
+  counts as one: the panel shows it without the user name and password, the values after `?` and parts that look random,
+  such as `https://…@radio.example.com/list.m3u?token=…`. IceTune also keeps these out of its log. In the path it takes for
+  a key whatever mixes letters and digits, 8 digits or more, and long or oddly capitalised words. It can't recognise one that
+  looks like an ordinary word, such as a pass phrase.
+- **Settings that a connector no longer has,** as after an update, are hidden too, because one may have been a secret. The
+  panel names them, and saving the connector removes them.
+- **When an address of a connector is changed,** its secrets have to be entered again. Otherwise somebody with a stolen
+  session could have them sent to a place of their own. For a hidden address this holds even when the same one is entered, so
+  that nobody can find it out by trying. The log counts such tries.
+- **Secret settings** lie in `config.db` on the data
   volume, readable by IceTune's user; the vault comes later. **Backups of `data` contain them,** so keep those safe.
 - **The log** on the panel lists sign-ins and every change, from the terminal too, without secrets. It keeps the last
   1,000 lines and shows the newest 100. Wrong codes are one line with their number, so nobody can push the others out.

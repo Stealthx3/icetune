@@ -250,6 +250,82 @@ def test_settings():
         assert "secret" not in str(caught.value)
 
 
+@pytest.mark.parametrize("url, shown, certain, possible", [
+    ("https://a.example.org/list.m3u", None, (), ()),
+    ("https://a.example.org:8443/top-100-jazz/2026/", None, (), ()),
+    ("https://[2001:db8::1]:81/a", None, (), ()),
+    ("https://me:p%40ss@a.example.org/", "https://…@a.example.org/",  # pii-scan: allow
+     ("p@ss", "p%40ss", "me:p@ss", "me:p%40ss"), ()),
+    ("https://t0ken@a.example.org/", "https://…@a.example.org/", ("t0ken",), ()),  # pii-scan: allow
+    ("https://me:@a.example.org/", "https://…@a.example.org/", ("me",), ()),
+    ("https://a.example.org/?api_key=x+y&a=1&b=&c", "https://a.example.org/?api_key=…&a=…&b=&…", (), ("x y", "x+y")),
+    ("https://a.example.org/?api_key=x7+Kp29QmL4", "https://a.example.org/?api_key=…", ("x7 Kp29QmL4", "x7+Kp29QmL4"),
+     ()),
+    ("https://a.example.org/?sort_key=artist&token=abc", "https://a.example.org/?sort_key=…&token=…", (),
+     ("artist", "abc")),
+    ("https://me:caf%E9-pass@a.example.org/", "https://…@a.example.org/",  # pii-scan: allow (no email address)
+     ("caf\ufffd-pass", "caf%E9-pass", "me:caf\ufffd-pass", "me:caf%E9-pass"), ()),
+    ("https://a.example.org/classic-rock/list1.m3u8", None, (), ()),
+    ("https://a.example.org/?keyword=classical", "https://a.example.org/?keyword=…", (), ("classical",)),
+    ("https://a.example.org/f/8fK2mQ9xLw3d.xml#frag-ment", "https://a.example.org/f/…#…", (),
+     ("8fK2mQ9xLw3d.xml", "frag-ment")),
+    ("https://a.example.org/00000000-0000-4000-8000-000000000000/a", "https://a.example.org/…/a", (),
+     ("00000000-0000-4000-8000-000000000000",)),
+])
+def test_what_is_secret_in_an_address(url, shown, certain, possible):
+    found = settings.address(url)
+    assert found == settings.Address(shown or url, certain, possible)
+    m = manifest(settings=[{"key": "u", "type": "url", "label": "U"}])
+    assert settings.hidden(m, {"u": url}) == ({"u": shown} if shown else {})
+    assert settings.secrets(m, {"u": url}) == list(certain)
+    assert settings.secrets(m, {"u": url}, possible=True) == [*certain, *possible]
+
+
+@pytest.mark.parametrize("key", ["x7Kp2-9QmL4-w8Zt1", "ab12cd34", "1234567890", "QmLxTzWqRb"])
+def test_keys_in_a_path_are_hidden(key):
+    assert settings.address(f"https://a.example.org/f/{key}/list.m3u") == settings.Address(
+        "https://a.example.org/f/…/list.m3u", (), (key,))
+
+
+def test_an_encoded_password_stays_out_of_logs():
+    m = manifest(settings=[{"key": "u", "type": "url", "label": "U"}])
+    redact = urls.Redactor(settings.secrets(m, {"u": "https://a.example.org/?password=sun+flower%E9"}, possible=True))
+    for written in ("sun+flower%E9", "sun%2Bflower%25E9", "sun flower\ufffd"):
+        assert redact(f"no {written}!") == "no [secret]!"
+
+
+def test_an_ordinary_word_in_an_address_stops_no_song():
+    m = manifest(settings=[{"key": "u", "type": "url", "label": "U"}],
+                 open_hosts={"from": ["content", "setting:u"], "purpose": "P"})
+    for query, fine in (("sort_key=artist", True), ("token=x7Kp29QmL4w8", False)):
+        values = {"u": f"https://a.example.org/?{query}"}
+        url = f"https://cdn.example.com/{query.partition('=')[2]}/1.mp3"
+        if fine:
+            assert urls.check(m, url, values, settings.secrets(m, values)) is False
+        else:
+            with pytest.raises(urls.UrlError, match="secrets"):
+                urls.check(m, url, values, settings.secrets(m, values))
+
+
+def test_a_default_address_is_no_secret():
+    m = manifest(settings=[{"key": "u", "type": "url", "label": "U", "default": "https://a.example.org/?key=public"}])
+    assert settings.hidden(m, {"u": "https://a.example.org/?key=public"}) == {}
+    assert settings.hidden(m, {"u": "https://a.example.org/?key=mine"})  # control
+
+
+def test_which_changes_could_send_a_secret_elsewhere():
+    fields = [{"key": "u", "type": "url", "label": "U", "default": "https://a.example.org/"},
+              {"key": "t", "type": "string", "label": "T"}, {"key": "n", "type": "integer", "label": "N"}]
+    fixed = manifest(settings=fields, hosts=[{"host": "api.example.org", "purpose": "P"}])
+    domain = manifest(settings=fields, hosts=[{"host": "*.example.org", "purpose": "P"}])
+    for before, after, where in (
+        ({}, {"u": "https://a.example.org/"}, ()), ({"u": "https://b.example.org/"}, {}, (fixed, domain)),
+        ({}, {"t": "x"}, (domain,)), ({"t": "x"}, {}, ()), ({}, {"n": 1}, (domain,)),
+    ):
+        for m in (fixed, domain):
+            assert bool(settings.moved(m, before, after)) == (m in where), (before, after)
+
+
 def test_whole_numbers_have_limits_without_the_manifest_naming_any():
     m = manifest(settings=[{"key": "n", "type": "integer", "label": "N"}])
     assert settings.resolve(m, {"n": 10**12}) and settings.resolve(m, {"n": -10**12})

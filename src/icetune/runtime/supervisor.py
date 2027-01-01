@@ -56,7 +56,7 @@ class Instance:
         self.settings = settings.resolve(manifest, values)
         self.secrets = settings.secrets(manifest, self.settings)
         self.folder = Folder(supervisor.extensions / manifest.id)
-        self.redact = urls.Redactor(self.secrets)
+        self.redact = urls.Redactor(settings.secrets(manifest, self.settings, possible=True))
         self.checker = results.Checker(manifest, self.settings, self.secrets, self.log)
         self.line = supervisor.gateway.line(manifest, self.settings, self.secrets)
         self.channel = None

@@ -212,6 +212,73 @@ def panel(page, address, new_code, check, status_with):
     silent(page, check)
 
 
+def secret_settings(page, address, code, check, update):
+    """A connector with a secret and an address that holds one, from adding it to an update that drops a setting.
+    `update()` does the last."""
+    login, key = "someone:hunter2x", "k3y-value"
+    full = f"https://{login}@radio.example.com/list.m3u?token=t0ken-value"  # pii-scan: allow (made up)
+
+    def clean(when):
+        seen = page.run("return document.documentElement.outerHTML + [...document.querySelectorAll('input')]"
+                        ".map((it) => it.value).join(' ')")
+        check(f"browser: {when}, no secret is on the page", not any(
+            s in seen for s in ("hunter2x", key, "t0ken-value")))
+
+    def problem(field):
+        return page.ask("GET", "/element/" + page.find(
+            f"//*[@id='change-lab-feed-{field}' and @aria-invalid='true']/following-sibling::p[1][@role='alert']")
+            + "/text")
+
+    page.ask("POST", "/url", {"url": address})
+    page.write("code", code)
+    page.press("Sign in")
+    page.click("//summary[.='Add a connector']")
+    page.click("//select[@id='adding-connector']/option[@value='lab-feed']")
+    page.write("adding-server", full)
+    page.write("adding-key", key)
+    page.find("//*[@class='loud' and contains(., 'its secrets included')]")
+    check("browser: before adding, it says what a connector with open hosts can do", True)
+    page.run("document.getElementById('adding-quality').scrollIntoView()")  # Chrome draws only what was in view
+    time.sleep(0.5)
+    page.look("secrets-1-adding")
+    page.press("Add connector")
+    page.find("//li[contains(., 'Test feed')]//*[contains(@class, 'ok')]", 30)
+    clean("once it is added")
+    check("browser: a connector with network asks for the home's address", "ICETUNE_OWN_NETWORKS" in page.text(
+        "network"), page.text("network"))
+    page.press("Change Test feed")
+    short = "https://…@radio.example.com/list.m3u?token=…"
+    page.find(f"//*[@id='change-lab-feed-server-help' and contains(., 'Set now: {short}')]")
+    check("browser: the form shows the address without its secrets", True)
+    clean("with the form open")
+    check("browser: the form fits a computer and a phone", page.look("secrets-2-form")
+          and page.look("secrets-3-form-phone", 360) and page.look("secrets-4-form-dark", dark=True))
+    page.write("change-lab-feed-server", short.replace("list", "other"))
+    page.press("Save and restart it")
+    check("browser: a shortened address is refused at its field", "stands for" in problem("server"), problem("server"))
+    page.write("change-lab-feed-server", full)
+    page.press("Save and restart it")
+    check("browser: another one asks for the key, and says why", "stolen sign-in" in problem("key"), problem("key"))
+    check("browser: the message fits a phone", page.look("secrets-5-again", 360))
+    page.write("change-lab-feed-key", key)
+    page.press("Save and restart it")
+    page.find("//li[contains(., 'Test feed') and not(.//form)]//*[contains(@class, 'ok')]", 30)
+    clean("after the change")
+    update()
+    page.find("//li[contains(., 'Test feed') and contains(., 'no longer has these settings: former')]", 30)
+    page.look("secrets-6-old-setting")
+    check("browser: an old setting's value isn't shown", "f0rmer-value" not in page.run(
+        "return document.documentElement.outerHTML"))
+    page.press("Change Test feed")
+    page.press("Save and restart it")
+    page.find("//li[contains(., 'Test feed') and not(.//form) and not(contains(., 'former'))]", 30)
+    check("browser: saving removes it", True)
+    page.press("Remove Test feed")
+    page.yes()
+    page.find("//*[@id='log']//li[contains(., 'removed a connector')]")
+    silent(page, check)
+
+
 def silent(page, check):
     """Refused codes, tokens and names are expected. Anything else, such as what the content policy blocks,
     isn't."""
