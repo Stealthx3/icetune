@@ -224,6 +224,11 @@ def test_messages_stay_short():
     assert all(len(p) <= 300 for p in caught.value.problems) and len(str(caught.value)) < 7000
 
 
+def test_a_connector_gets_at_least_32_mb():
+    assert m.load(changed(resources="{memory_mb: 32}").encode()).memory_mb == 32
+    assert "resources.memory_mb: 31 is less than the minimum of 32" in refusal(changed(resources="{memory_mb: 31}"))
+
+
 @pytest.mark.parametrize("field, line, text", [
     ("amount", "limits", "{caps: [{what: streams, amount: %s, period: day}]}"),
     ("search", "limits", "{caps: [{what: units, amount: 5, period: day, cost: {search: %s}}]}"),

@@ -379,6 +379,22 @@ def test_stop_during_a_start_reaches_the_runner(run):
     run(test)
 
 
+def test_remove_while_a_late_start_is_ended_reaches_the_runner(run, monkeypatch):
+    monkeypatch.setattr(supervisor, "START_TIMEOUT", 0.1)
+    monkeypatch.setattr(supervisor, "STOP_TIMEOUT", 5)
+
+    async def test(sup, launcher):
+        await until(lambda: sup.launcher)
+        waits, ended = [], sup.launcher.ended
+        sup.launcher.ended = lambda name: waits.append(name) or ended(name)
+        sup.add("deaf", ODD)
+        await until(lambda: waits)  # its start timed out, and IceTune waits for it to end by itself
+        await sup.remove("deaf")
+        await until(lambda: not launcher.running, 2)
+
+    run(test)
+
+
 def test_a_connector_that_hangs_is_started_again(run):
     async def test(sup, _):
         it, other = await odd(sup), await odd(sup, "other")

@@ -79,6 +79,14 @@ def test_a_start_that_finds_no_room_for_a_process_fails_alone(launcher, monkeypa
     assert len(os.listdir("/proc/self/fd")) == before
 
 
+def test_a_start_with_too_little_memory_is_refused(launcher, monkeypatch):
+    sent = []
+    monkeypatch.setattr(module.socket, "send_fds", lambda _sock, data, _fds: sent.append(json.loads(data[0])))
+    launcher.client = Asking(op="start", instance="c", entry="a:b", memory_mb=31)
+    launcher.request()
+    assert sent[0]["error"] == "memory_mb: must be 32 to 1024"
+
+
 def test_a_cleaning_that_fails_is_tried_again(launcher, monkeypatch, tmp_path):
     def empty(_):
         if not (tmp_path / "now").exists():
