@@ -285,6 +285,34 @@ def test_a_full_register_shows(panel, monkeypatch):  # noqa: F811
     panel(test)
 
 
+def test_one_source_without_room_doesn_t_hide_the_others(lab, monkeypatch):  # noqa: F811
+    for name, value in (("MAX_ENTRIES", 2), ("SLACK", 0)):
+        monkeypatch.setattr(store, name, value)
+
+    async def test(it):
+        two = await it.shelf("two", "c", "d")
+        for item in (await it.good("/api/v1/browse"))["items"]:
+            await it.good(f"/api/v1/items/{item['id']}")
+        two = it.sup.instances.pop("two")
+        one = await it.shelf("one", "x", "y", "z")
+        it.sup.instances["two"] = two  # comes after the one without room
+        page = await it.good("/api/v1/browse?limit=2")  # its first page is full of new entries
+        assert [i["title"] for i in page["items"]] == ["c", "d"] and page["partial"] and page["next"] is None
+        assert [(e["instance"], e["problem"]["type"].rpartition(":")[2]) for e in page["errors"]] == [
+            ("one", "register-full")]
+        page = await it.good("/api/v1/browse?limit=1")
+        assert [i["title"] for i in page["items"]] == ["c"]
+        page = await it.good(f"/api/v1/browse?limit=1&cursor={page['next']}")
+        assert [i["title"] for i in page["items"]] == ["d"] and page["errors"][0]["instance"] == "one"
+        assert await it.problem("/api/v1/browse?instance=one&limit=2") == "register-full"
+        # Here the room ends within the list: its known entries stay, and the others come after them.
+        one.items = OnShelf("x").items
+        SHELVES["two"].items = {}
+        assert await it.problem("/api/v1/browse") == "register-full"
+
+    lab(test)
+
+
 def test_the_size_of_a_register(tmp_path, capsys):
     """Ordinary entries, for the numbers in docs/ITEMS.md."""
     register, began = Register(tmp_path), time.monotonic()

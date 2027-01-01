@@ -611,6 +611,23 @@ def test_what_a_connector_may_send(panel):
     panel(test)
 
 
+def test_a_connector_s_note(panel):
+    async def test(it):
+        shelf = await it.it.shelf("one", "a")
+        await it.sign_in()
+
+        async def shown():
+            return (await it.good("GET", "/api/state"))["instances"][0]["note"]
+
+        assert await shown() is None
+        for note, wanted in (("Left out: 2.\x00\n", "Left out: 2."), (None, None), ("x" * 5000, "x" * 1000)):
+            shelf.note = note
+            await it.it.ask("/api/v1/browse")
+            assert await shown() == wanted
+
+    panel(test)
+
+
 def test_what_the_panel_says_about_the_network(panel):
     async def test(it):
         SHELVES["quiet"], SHELVES["net"] = OnShelf("a"), OnShelf("a")
