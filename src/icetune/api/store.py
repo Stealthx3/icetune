@@ -84,8 +84,6 @@ def _connect(path: Path, schema: str, upgrades: dict) -> sqlite3.Connection:
             run(db, schema)
             return db
         if version:
-            # SQLite sorts new indexes in files. Its own choice, /tmp, holds only 16 MB in the container
-            os.environ["SQLITE_TMPDIR"] = str(path.parent)
             db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         with at_once(db), Progress(db, path) as progress:
             version, = db.execute("PRAGMA user_version").fetchone()  # the terminal's commands may have been first
@@ -400,13 +398,13 @@ class Register(Store):
     def __init__(self, folder: Path, connectors: dict[str, str] | None = None):
         """`connectors` are the instances' now. Entries from before version 3 get them."""
         def to_3(db, progress):
+            progress.at("changing its entries")
             run(db, """
                 ALTER TABLE items ADD COLUMN connector TEXT NOT NULL DEFAULT '';
                 ALTER TABLE items ADD COLUMN art TEXT;
                 ALTER TABLE items ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE items ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE art ADD COLUMN connector TEXT NOT NULL DEFAULT ''""")
-            progress.at("changing its entries")
             whose = json.dumps(connectors or {})
             of = "connector = coalesce((SELECT value FROM json_each(:whose) WHERE key = instance), '')"
             db.execute(f"UPDATE art SET {of}", {"whose": whose})

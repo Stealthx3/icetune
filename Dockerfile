@@ -44,7 +44,9 @@ RUN python -I /tmp/build/notices.py /tmp/build/licenses /usr/share/licenses/icet
 FROM scratch
 COPY --from=assembled / /
 ENV PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin \
-    LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+    LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
+    SQLITE_TMPDIR=/data
+# The last one because SQLite sorts and undoes in files, and the 16 MB of /tmp are too small for a large register.
 ARG ICETUNE_VERSION ICETUNE_COMMIT
 LABEL org.opencontainers.image.title="IceTune" \
       org.opencontainers.image.version="$ICETUNE_VERSION" \
