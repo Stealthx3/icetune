@@ -162,8 +162,8 @@ def test_the_fixture_provider(run, tmp_path):
         key = found.items[0].key
         want = next(t for t in known["tracks"] if t["title"] == found.items[0].title)
         tags = await fixture.metadata(key)
-        assert (tags.title, tags.artists, tags.isrc, tags.year) == (
-            want["title"], [want["artist"]], want["isrc"], want["year"])
+        assert (tags.title, [a.name for a in tags.artists], tags.isrcs, tags.year) == (
+            want["title"], [want["artist"]], [want["isrc"]], want["year"])
         assert (await fixture.item(key)).duration == want["duration"] == 3
         stream = await fixture.resolve(key)
         with open(fixture.folder.open(stream.source.path), "rb") as f:
@@ -460,7 +460,7 @@ def test_one_bad_item_doesn_t_cost_the_page(run, caplog):
         assert [(i.key, i.art) for i in items] == [("one", None), ("art", None)]
 
     run(test)
-    assert "left out 2 of 4 items" in caplog.text and "left out the artwork of 1" in caplog.text
+    assert "left out 2 of 4 items" in caplog.text and "left out parts of 1" in caplog.text
 
 
 # Streams

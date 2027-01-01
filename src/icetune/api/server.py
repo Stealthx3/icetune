@@ -237,14 +237,15 @@ class Api:
         known = self.catalogue.known(id)
         if format != "original":
             raise Problem("format-unavailable", "this version serves the original only")
-        instance = self.supervisor.instances.get(known.instance)
-        if instance and not may(instance, "resolve"):
+        source = self.catalogue.source(known)
+        instance = self.supervisor.instances[source.instance]
+        if not may(instance, "resolve"):
             raise Problem("no-source", "its connector can't play")
-        stream = await self.catalogue.ask(known, lambda it: it.resolve(known.key))
+        stream = await self.catalogue.ask(source, lambda it: it.resolve(source.key))
         if isinstance(stream.source, sdk.Url):
-            raise Problem("source-failed", "this version can't fetch from addresses yet", source=known.instance)
+            raise Problem("source-failed", "this version can't fetch from addresses yet", source=source.instance)
         shown = compact(stream.format)
-        return web.json_response(self.streams.add(client.id, instance, known.key, stream)
+        return web.json_response(self.streams.add(client.id, instance, source.key, stream)
                                  | {"source_format": shown, "format": shown})
 
 

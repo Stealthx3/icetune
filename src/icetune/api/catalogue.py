@@ -9,7 +9,7 @@ from collections import OrderedDict
 
 from icetune import sdk
 from icetune.api.problems import Problem
-from icetune.api.store import Known, Register
+from icetune.api.store import Known, Register, Source
 from icetune.runtime.channel import CallError
 
 logger = logging.getLogger("icetune.api")
@@ -23,7 +23,11 @@ clock = time.monotonic
 
 
 def compact(data) -> dict:
-    return {k: v for k, v in dataclasses.asdict(data).items() if v not in (None, [], {})}
+    """Without what isn't known, at every depth."""
+    def known(pairs):
+        return {k: v for k, v in pairs if v not in (None, [], {})}
+
+    return dataclasses.asdict(data, dict_factory=known)
 
 
 def problem_of(err: CallError, instance: str) -> Problem:
@@ -83,31 +87,36 @@ class Catalogue:
     def remember(self, instance: str, items: list[sdk.Item]) -> list[Known]:
         seen = []
         for item in items:
-            fields = {"kind": item.kind, "title": item.title, "duration": item.duration, "live": item.live,
-                      "playable": item.playable, "browsable": item.browsable}
-            if item.subtitle:
-                fields["subtitle"] = item.subtitle
-            if item.format:
-                fields["format"] = compact(item.format)
+            fields = compact(item) | {"duration": item.duration}  # null there, when it isn't known
+            for own in ("key", "art", "downloadable"):
+                fields.pop(own, None)
             # Artwork behind an address waits for the egress gateway (F2): the address may hold a key.
             seen.append((item.key, fields, item.art.path if isinstance(item.art, sdk.File) else None))
         return self.register.remember(instance, seen)
 
-    def shown(self, known: Known, available: bool = True) -> dict:
-        """The contract's Item. Without `available`, its source can't supply it now."""
-        item = dict(known.item)
-        format, art = item.pop("format", None), item.pop("art", None)
-        instance = self.supervisor.instances.get(known.instance)
-        available = available and instance is not None
-        source = {"instance": known.instance, "playable": item["playable"], "downloadable": False, "live": item["live"]}
-        if available:
-            source["connector"] = instance.connector
-        if format:
-            source["format"] = format
-        if art:
+    def sources(self, known: Known) -> list[Source]:
+        """Those that may be there, in the administrator's order."""
+        order = {name: n for n, name in enumerate(self.supervisor.instances)}
+        return sorted((s for s in known.sources if not s.gone and s.instance in order), key=lambda s: order[s.instance])
+
+    def shown(self, known: Known, away: Source | None = None) -> dict:
+        """The contract's Item. `away` is a source that can't supply it now."""
+        item, sources = known.item, []
+        for source in self.sources(known):
+            if source == away:
+                continue
+            about = {"instance": source.instance, "connector": self.supervisor.instances[source.instance].connector,
+                     "playable": source.item["playable"], "downloadable": False, "live": source.item["live"]}
+            if format := source.item.get("format"):
+                about["format"] = format
+            sources.append(about)
+        if art := item.get("art"):
             item["art"] = f"/api/v1/art/{art}"
-        return item | {"id": known.id, "playable": item["playable"] and available, "downloadable": False,
-                       "sources": [source] if available else []}
+        for name in ("aliases", "split_into"):
+            if ids := getattr(known, name):
+                item[name] = list(ids)
+        return item | {"id": known.id, "playable": any(s["playable"] for s in sources), "downloadable": False,
+                       "sources": sources}
 
     def known(self, id: str) -> Known:
         known = self.register.item(id)
@@ -117,36 +126,47 @@ class Catalogue:
             raise Problem("item-gone")
         return known
 
-    async def ask(self, known: Known, call):
+    def source(self, known: Known) -> Source:
+        """The one to ask. Going on to the next one when it fails comes with the choice of source (F2)."""
+        if not (sources := self.sources(known)):
+            raise Problem("no-source", "its connector was removed")
+        return sources[0]
+
+    async def ask(self, source: Source, call):
         """`call(instance)` for an item's source. Raises Problem."""
-        instance = self.supervisor.instances.get(known.instance)
+        instance = self.supervisor.instances.get(source.instance)
         if not instance:
             raise Problem("no-source", "its connector was removed")
         try:
             return await call(instance)
         except CallError as err:
             if err.kind == "gone":
-                self.register.mark_gone(known.id)
-                raise Problem("item-gone") from None
-            if err.kind in ("not-found", "no-source"):
-                raise Problem("no-source", str(err), source=known.instance) from None
-            raise problem_of(err, known.instance) from None
+                self.register.mark_gone(source.id)
+                if self.register.item(source.id).gone:
+                    raise Problem("item-gone") from None
+            if err.kind in ("gone", "not-found", "no-source"):
+                raise Problem("no-source", str(err), source=source.instance) from None
+            raise problem_of(err, source.instance) from None
 
     async def item(self, id: str) -> dict:
         known = self.known(id)
+        if not self.sources(known):
+            return self.shown(known)
+        source = self.source(known)
         try:
-            item = await self.ask(known, lambda instance: instance.item(known.key))
+            item = await self.ask(source, lambda instance: instance.item(source.key))
         except Problem as problem:
             if problem.name == "item-gone":
                 raise
-            return self.shown(known, available=problem.name == "rate-limited")
-        if item.key != known.key:  # an answer about something else says nothing about this item
+            return self.shown(known, away=None if problem.name == "rate-limited" else source)
+        if item.key != source.key:  # an answer about something else says nothing about this item
             return self.shown(known)
-        return self.shown(self.remember(known.instance, [item])[0])
+        return self.shown(self.remember(source.instance, [item])[0])
 
     async def metadata(self, id: str) -> dict:
         known = self.known(id)
-        found = compact(await self.ask(known, lambda instance: instance.metadata(known.key)))
+        source = self.source(known)
+        found = compact(await self.ask(source, lambda instance: instance.metadata(source.key)))
         if art := known.item.get("art"):
             found["art"] = [{"url": f"/api/v1/art/{art}"}]
         return found
@@ -187,10 +207,11 @@ class Catalogue:
             known = self.known(parent)
             if not known.item["browsable"]:
                 return {"items": [], "next": None, "partial": False}
-            names = [known.instance]
+            source = self.source(known)
+            names = [source.instance]
 
             async def ask(name, next):
-                return await self.ask(known, lambda it: it.browse(known.key, limit, next, timeout=ONLY))
+                return await self.ask(source, lambda it: it.browse(source.key, limit, next, timeout=ONLY))
 
         return await self.page(client, ("browse", parent, instance), names, ask, limit, cursor, one_after_another)
 

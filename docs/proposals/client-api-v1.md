@@ -1,10 +1,9 @@
 # IceTune client API v1
 
-_Status: revision 7 (1 Jan 2027). Revision 4 was accepted on 31 Dec 2026 (icetune#4); revision 5 settled what the
-connector runtime left open, and revisions 6 and 7 what the server's
-reviews found._
+_Status: revision 8 (1 Jan 2027). Revision 4 was accepted on 31 Dec 2026 (icetune#4); revision 5 settled what the
+connector runtime left open, revisions 6 and 7 what the server's reviews found, and revision 8 the items' fields and ids._
 _Description: [`openapi/icetune-api-v1.yaml`](../../openapi/icetune-api-v1.yaml) (OpenAPI 3.1.1), version
-`1.0.0-draft.7`._
+`1.0.0-draft.8`._
 
 ## Scope
 
@@ -31,6 +30,37 @@ Milestones fill it in:
 - favourites, play events and now playing;
 - the per-client holdings list (F4);
 - the wanted list (F4).
+
+## Revision 8: the items' fields and ids
+
+The whole picture is in [`docs/ITEMS.md`](../ITEMS.md). What changes, and why now:
+
+- **List entries carry the tags:** `artists`, `album`, `album_artists`, `track_number`, `disc_number`, `year`, `isrcs` and
+  `mbid`, all optional. _Why:_ an app that shows 500 tracks must not need 500 requests.
+- **Artists are objects in a list,** `[{"name": …, "mbid": …}]`, in the metadata answer too, where they were plain texts.
+  `album_artist` becomes `album_artists`, `isrc` becomes `isrcs`. _Why:_ a text can't get an id later without breaking
+  apps, and one recording can have several artists and several ISRCs.
+- **Missing means not known.** Never null, 0 or an empty list. _Why:_ an app would otherwise clear tags that it has.
+- **Each id leads to the item that its own source's entry is in.** Until now a split left every old id with the largest
+  part. _Why:_ an app's entry from before a merge is right again after a split, and no table of old ids can be lost. The
+  price: after a split, an id can lead to the smaller part.
+- **An item can be in a list more than once.** _Why:_ a track can be in two folders, and later come from two sources.
+
+**Left out on purpose;** each can be added later without breaking an app:
+
+| Left out | Why |
+| --- | --- |
+| IceTune ids of artists and albums on a track, to go from a track to its album | a source often gives names only; the objects and a later `album_id` have room for them |
+| How several artists are joined in a credit ("feat.", "&") | `subtitle` has the source's own wording |
+| Roles such as composer or conductor | no source in F2 has them; classical music needs its own thinking |
+| Full release date, first release's year, number of tracks and discs, kind of release, compilation mark, label, barcode | not needed to sort or match a library; they fit into the metadata answer |
+| Sort names | apps make them, and sources rarely have them |
+| Show, season and episode number | with the first podcast source |
+| Genres in list entries | long, and rarely shown there; the metadata answer has them |
+| Which source a tag came from in list entries | the metadata answer has `sources` for that |
+
+The change feed isn't declared yet. Its entries will hold the same `Item`; a merge or split shows as a change of the items
+concerned, through `aliases` and `split_into`.
 
 ## Revision 7: limits an app can meet
 
@@ -77,9 +107,7 @@ Also new: tokens begin with `itk_`, so that secret scanners find them. They hold
 after wrong ones, which behind a reverse proxy would lock out everybody. Fields that are always sent are now marked as
 required. New problem type: `method-not-allowed`.
 
-**Left to F2:** a list entry has no artist, album or track number of its own, only `subtitle`. An app that wants
-them asks for each item's metadata. F2's item schema adds them as optional fields of list entries, which breaks nothing,
-before the first client app is built: an app that shows 500 tracks must not need 500 requests.
+**Left to F2, done in revision 8:** list entries with artist, album and track number of their own.
 
 ## Main choices
 
@@ -121,14 +149,14 @@ before the first client app is built: an app that shows 500 tracks must not need
    `format`) and on the audio response (`X-IceTune-Source-Format`, such as `flac/flac/1411`, with a hyphen for what isn't known).
 6. **Ids are opaque, URL-safe and permanent.**
    - Ids use `A–Z a–z 0–9 . _ ~ -` only, up to 256 characters.
-   - **Merges:** when F2 or F3 merges items, every id ever issued keeps resolving. `GET /items/{old}` answers with the
-     surviving item, whose `id` is the new one and whose `aliases` list the old ones.
-   - **Splits:** the requested id stays with the part that keeps most of its sources, and `split_into` lists the parts
-     that took the rest.
+   - **Merges:** when F2 or F3 merges items, every id ever issued keeps resolving. `GET /items/{other}` answers with the
+     joined item, whose `id` is that of the one known for longer and whose `aliases` list the others.
+   - **Splits:** each id goes with the source's entry it was made from, and `split_into` lists the parts that left the
+     item (revision 8).
    - The F2 change feed will report merges and splits as events.
    - **Rebuilds:** ids and aliases survive a rebuild of IceTune's database. An id is derived from the connector
-     instance and the source's own key when the item is first seen, so scanning again gives the same id. The register
-     of aliases, splits and removed items can't be derived, so it is kept apart from everything a rebuild throws away,
+     instance and the source's own key when the item is first seen, so scanning again gives the same id. What was
+     joined, split or removed can't be derived, so that register is kept apart from everything a rebuild throws away,
      and is part of IceTune's backup.
    - **Gone, or without a source for now:** the plug-in deletes entries whose item is gone, so the two must never look
      alike.

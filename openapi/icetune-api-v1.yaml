@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# IceTune client API v1: revision 7 (1 Jan 2027). Why it is cut this way: docs/proposals/client-api-v1.md
+# IceTune client API v1: revision 8 (1 Jan 2027). Why it is cut this way: docs/proposals/client-api-v1.md
 openapi: 3.1.1
 info:
   title: IceTune client API
-  version: 1.0.0-draft.7
+  version: 1.0.0-draft.8
   summary: "One API for every IceTune client: search, browse, resolve, metadata, segments, imports, downloads and recordings."
   description: |
     Every client (IceTune-Jellyfin first) gets its own token from the administrator and sends it as
@@ -11,7 +11,12 @@ info:
 
     Rules every client follows:
     - Item ids are opaque, URL-safe strings. Store them, never parse them. Every id IceTune ever issued keeps
-      resolving: after a merge the old id answers with the surviving item, whose `aliases` list it.
+      resolving: after a merge the other id answers with the joined item, whose `aliases` list it. If the item is
+      split again, each id leads to the part that it came from.
+    - A tag that is missing isn't known. IceTune never sends one as null, 0 or an empty text or list, so a missing
+      `artists` doesn't mean "nobody". Only `duration` is always there, and null when it isn't known.
+    - An item can be in one list more than once, also on different pages, because it can be in several places at the
+      source or come from several sources. Tell entries apart by `id`.
     - Response enums are open (`x-extensible-enum`): a later v1 may add values, and clients treat an unknown value as
       "other". Unknown fields are ignored.
     - A token issued for several users (`users: multiple`) must name the user in `X-IceTune-User` on every user-scoped
@@ -277,7 +282,7 @@ paths:
       responses:
         "200":
           description: >-
-            The item. Its `id` may differ from the one asked for, after a merge. `sources` is empty while no source
+            The item. Its `id` may differ from the one asked for, after a merge: replace your stored id. `sources` is empty while no source
             can supply it; keep it, because a source may come back.
           content:
             application/json:
@@ -1349,6 +1354,68 @@ components:
     ItemKind:
       type: string
       x-extensible-enum: [track, album, artist, playlist, station, podcast, episode, folder]
+    Artists:
+      description: >-
+        Who it is by, each artist on its own, in the source's order. On a track its own artists, on an album the
+        album's.
+      type: array
+      minItems: 1
+      items:
+        $ref: "#/components/schemas/Artist"
+    Artist:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+        mbid:
+          description: The artist's MusicBrainz id
+          $ref: "#/components/schemas/Uuid"
+    Album:
+      description: The title of the release that a track is on. An album itself has it in title.
+      type: string
+      minLength: 1
+    AlbumArtists:
+      description: >-
+        On a track, the artists of the whole release. Missing when the source doesn't say; that they are the track's own
+        artists is then only a guess.
+      type: array
+      minItems: 1
+      items:
+        $ref: "#/components/schemas/Artist"
+    TrackNumber:
+      description: A track's number on its disc, or on the release when no disc_number is known
+      type: integer
+      minimum: 1
+    DiscNumber:
+      type: integer
+      minimum: 1
+    Year:
+      description: When this release came out, on a track the release it is on. Not when the music first came out.
+      type: integer
+      minimum: 1
+      maximum: 9999
+    Isrcs:
+      description: >-
+        The recording's ISRCs, in capitals and without hyphens. One recording can have several, and is on several
+        releases under the same one.
+      type: array
+      minItems: 1
+      items:
+        type: string
+        pattern: "^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"
+    Mbid:
+      description: >-
+        MusicBrainz ids by entity. Known ones are recording, track, release, release_group and artist (of an item that
+        is an artist itself); later versions may add more.
+      type: object
+      minProperties: 1
+      additionalProperties:
+        $ref: "#/components/schemas/Uuid"
+    Uuid:
+      type: string
+      pattern: "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
     Item:
       type: object
       required: [id, kind, title, duration, live, playable, downloadable, browsable, sources]
@@ -1357,13 +1424,17 @@ components:
           $ref: "#/components/schemas/ItemId"
         aliases:
           description: >-
-            Ids this item was known by before merges; each keeps resolving to it. Ids and aliases survive a rebuild of
-            IceTune's database.
+            Other ids that lead to this item, because it was joined from several. An app that has stored one of them
+            has the same item twice and can put the two together. Each id comes from one source's entry and always leads
+            to the item which that entry is part of, so ids survive joining, splitting and a rebuild of IceTune's
+            database. Missing when there are none.
           type: array
           items:
             $ref: "#/components/schemas/ItemId"
         split_into:
-          description: Present when the requested id belonged to an item that was split; the parts that took the rest.
+          description: >-
+            Items that were once part of this one and were split from it. Each part kept the ids of its own sources'
+            entries. Missing when there are none.
           type: array
           items:
             $ref: "#/components/schemas/ItemId"
@@ -1373,7 +1444,25 @@ components:
           type: string
         subtitle:
           type: string
-          description: Artist, show or station tagline, for list rows
+          description: >-
+            One line for list rows, as the source words it, such as an artist, a show or a station's tagline. For
+            people only: use artists and album for anything else.
+        artists:
+          $ref: "#/components/schemas/Artists"
+        album:
+          $ref: "#/components/schemas/Album"
+        album_artists:
+          $ref: "#/components/schemas/AlbumArtists"
+        track_number:
+          $ref: "#/components/schemas/TrackNumber"
+        disc_number:
+          $ref: "#/components/schemas/DiscNumber"
+        year:
+          $ref: "#/components/schemas/Year"
+        isrcs:
+          $ref: "#/components/schemas/Isrcs"
+        mbid:
+          $ref: "#/components/schemas/Mbid"
         duration:
           description: Seconds; null when unknown. Live items also set live to true.
           type: [number, "null"]
@@ -1526,30 +1615,25 @@ components:
         title:
           type: string
         artists:
-          type: array
-          items:
-            type: string
+          $ref: "#/components/schemas/Artists"
         album:
-          type: string
-        album_artist:
-          type: string
+          $ref: "#/components/schemas/Album"
+        album_artists:
+          $ref: "#/components/schemas/AlbumArtists"
         track_number:
-          type: integer
+          $ref: "#/components/schemas/TrackNumber"
         disc_number:
-          type: integer
+          $ref: "#/components/schemas/DiscNumber"
         year:
-          type: integer
+          $ref: "#/components/schemas/Year"
         genres:
           type: array
           items:
             type: string
-        isrc:
-          type: string
+        isrcs:
+          $ref: "#/components/schemas/Isrcs"
         mbid:
-          description: MusicBrainz ids by entity (recording, release, artist)
-          type: object
-          additionalProperties:
-            type: string
+          $ref: "#/components/schemas/Mbid"
         license:
           type: string
           description: SPDX id or a licence URL, when the source states one

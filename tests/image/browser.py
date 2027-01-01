@@ -25,18 +25,22 @@ class Browser:
         self.pictures, self.at = pathlib.Path(pictures), ""
         self.pictures.mkdir(parents=True, exist_ok=True)
 
-    def ask(self, method, path, body=None):
+    def ask(self, method, path, body=None, seconds=30):
         data = None if method != "POST" else json.dumps(body or {}).encode()
         request = urllib.request.Request(DRIVER + self.at + path, data, {"Content-Type": "application/json"},
                                          method=method)
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with urllib.request.urlopen(request, timeout=seconds) as response:
                 return json.load(response)["value"]
         except urllib.error.HTTPError as err:
-            raise LookupError(json.load(err)["value"]["message"].splitlines()[0]) from None
+            said = err.read().decode()
+            with contextlib.suppress(ValueError):
+                said = json.loads(said)["value"]["message"]
+            raise LookupError(f"{err.code} {said}".splitlines()[0]) from None
 
     def open(self):
-        made = self.ask("POST", "/session", {"capabilities": {"alwaysMatch": self.wish}})
+        made = self.ask("POST", "/session", {"capabilities": {"alwaysMatch": self.wish}},
+                        seconds=120)  # a browser's first start can be slow
         self.at = f"/session/{made['sessionId']}"
 
     def run(self, script, *args):
@@ -118,7 +122,8 @@ def test(name, use, check, kind=Browser):
         check(f"the {name} works in a browser", False, err)
     finally:
         with contextlib.suppress(LookupError, OSError):
-            page.ask("DELETE", "")
+            if page.at:
+                page.ask("DELETE", "")
         driver.terminate()
         driver.wait(10)
 

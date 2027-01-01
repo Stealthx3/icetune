@@ -22,10 +22,13 @@ class FixtureConnector(sdk.Connector):
         for key, t in self.tracks.items():
             album, artist = f"album:{t['artist']}/{t['album']}", f"artist:{t['artist']}"
             self.add("folder:artists", sdk.Item(artist, "artist", t["artist"], browsable=True))
-            self.add("folder:albums", sdk.Item(album, "album", t["album"], t["artist"], browsable=True))
+            by = [sdk.Artist(t["artist"])]
+            self.add("folder:albums", sdk.Item(album, "album", t["album"], t["artist"], browsable=True, artists=by,
+                                               year=t["year"]))
             self.add(artist, self.items[album])
             self.add(album, sdk.Item(key, "track", t["title"], t["artist"], t["duration"], playable=True,
-                                     format=sdk.Format(**t["format"])))
+                                     format=sdk.Format(**t["format"]), artists=by, album=t["album"],
+                                     album_artists=by, track_number=t["track"], year=t["year"], isrcs=[t["isrc"]]))
         for key, s in self.stations.items():
             self.add("folder:stations", sdk.Item(key, "station", s["title"], s["tagline"], live=True, playable=True,
                                                  format=sdk.Format(**s["format"])))
@@ -64,11 +67,10 @@ class FixtureConnector(sdk.Connector):
 
     async def metadata(self, key):
         item = self.known(key)
-        if (t := self.tracks.get(key)) is None:
-            return sdk.Metadata(title=item.title)
-        return sdk.Metadata(title=t["title"], artists=[t["artist"]], album=t["album"], album_artist=t["artist"],
-                            track_number=t["track"], year=t["year"], genres=t["genres"], isrc=t["isrc"],
-                            license=t["license"])
+        t = self.tracks.get(key, {})
+        return sdk.Metadata(title=item.title, artists=item.artists, album=item.album, album_artists=item.album_artists,
+                            track_number=item.track_number, year=item.year, isrcs=item.isrcs,
+                            genres=t.get("genres", []), license=t.get("license"))
 
     async def resolve(self, key):
         item = self.known(key)

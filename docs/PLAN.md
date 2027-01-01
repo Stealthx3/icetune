@@ -32,8 +32,10 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
       items (1 Jan, `docs/EXIT-CHECKS.md`)
 
 ## F2 Library and playback
-- [ ] Canonical item schema (ISRC and MBID clusters, per-connector mappings). It adds artist, album and track number as
-      optional fields of list entries, not only in the change feed, before the first client app is built
+- [x] Item schema (`docs/ITEMS.md`): artists, album, track number and more as optional fields of list entries; a register
+      of each source's entries that can join them into one item and split them again with stable ids
+- [ ] Joining entries by exact ids (ISRC and MBID clusters). An ISRC alone isn't enough: the release has to fit as well.
+      Comes with the choice of source
 - [ ] Per-user library manifest with a change feed clients sync from
 - [ ] Tokened stream endpoint (F1 has it for files and held streams; addresses need the gateway): reports the source format, accepts a requested output format
 - [ ] Play-time source selection with runtime fallback to the next source
