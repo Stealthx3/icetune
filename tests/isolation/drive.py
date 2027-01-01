@@ -85,8 +85,9 @@ names = itertools.count()
 
 
 def reuse(uid):
-    """What the next connector in that slot finds; None when the slot never comes back."""
-    for _ in range(33):
+    """What the next connector in that slot finds; None when the slot never comes back. It queues behind the other
+    free ones and behind those that were given back while it was being cleaned, so a slow cleaning takes more tries."""
+    for _ in range(200):
         nxt = Connector(launcher, f"next-{next(names)}", "hostile")
         found = nxt.ask("look") if nxt.uid == uid else None
         launcher.stop(nxt.instance)

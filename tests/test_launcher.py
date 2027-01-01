@@ -79,6 +79,14 @@ def test_a_start_that_finds_no_room_for_a_process_fails_alone(launcher, monkeypa
     assert len(os.listdir("/proc/self/fd")) == before
 
 
+def test_a_start_with_too_little_memory_is_refused(launcher, monkeypatch):
+    sent = []
+    monkeypatch.setattr(module.socket, "send_fds", lambda _sock, data, _fds: sent.append(json.loads(data[0])))
+    launcher.client = Asking(op="start", instance="c", entry="a:b", memory_mb=31)
+    launcher.request()
+    assert sent[0]["error"] == "memory_mb: must be 32 to 1024"
+
+
 def test_a_cleaning_that_fails_is_tried_again(launcher, monkeypatch, tmp_path):
     def empty(_):
         if not (tmp_path / "now").exists():
@@ -100,3 +108,34 @@ def test_a_cleaning_that_fails_is_tried_again(launcher, monkeypatch, tmp_path):
         launcher.tick()
         time.sleep(0.01)
     assert list(launcher.free) == [20000]
+
+
+def test_a_start_waits_for_a_slot_that_is_being_cleaned(launcher, monkeypatch):
+    def full():
+        raise BlockingIOError("no more processes")
+
+    monkeypatch.undo()
+    sent, ends = [], iter([(0, 0), (0, 0), (77, 0), (0, 0)])
+    monkeypatch.setattr(module.os, "waitpid", lambda *_: next(ends))
+    monkeypatch.setattr(module.os, "fork", full)
+    monkeypatch.setattr(module.socket, "send_fds", lambda _sock, data, _fds: sent.append(json.loads(data[0])))
+    launcher.cleaners, launcher.closing = {77: 20005}, {20005: module.Connector(20005, 101, 64, ended=True)}
+    launcher.client = Asking(op="start", instance="c", entry="a:b", memory_mb=64)
+    launcher.request()
+    assert "could not start" in sent[0]["error"]  # it got as far as making the process
+    assert list(launcher.free) == [20005] and not launcher.cleaners and not launcher.closing
+
+
+def test_the_next_try_to_end_a_process_comes_after_a_pause(launcher, monkeypatch):
+    now = [100.0]
+
+    def slow(*_):
+        now[0] += 5
+        return False
+
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(module.Launcher, "kill", slow)
+    connector = module.Connector(20005, 101, 64)
+    launcher.close_slot(connector)
+    assert connector.retry == now[0] + module.RETRY
+    assert not launcher.free and launcher.closing == {20005: connector}

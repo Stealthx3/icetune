@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Checks what a connector answers. Nothing else in IceTune sees an answer before it went through here."""
+import re
+import unicodedata
+
+from icetune import sdk
+from icetune.manifest import Manifest
+from icetune.runtime import urls
+
+CODECS = {"flac", "opus", "vorbis", "mp3", "aac", "alac", "pcm", "other"}
+HEADER_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
+# These belong to the connection or to IceTune, not to the connector.
+OWN_HEADERS = {"host", "connection", "content-length", "transfer-encoding", "te", "trailer", "upgrade", "range",
+               "if-range", "expect", "keep-alive", "proxy-authorization", "proxy-connection", "accept-encoding"}
+
+
+class ResultError(Exception):
+    """The answer isn't what the connector API asks for."""
+
+
+class Checker:
+    def __init__(self, manifest: Manifest, settings: dict, secrets: list[str], log=lambda _: None):
+        self.manifest, self.settings, self.secrets, self.log = manifest, settings, secrets, log
+
+    def item(self, data) -> sdk.Item:
+        item, problem = self._item(data)
+        if problem:
+            self.log(f"left out an item's artwork: {problem}")
+        return item
+
+    def _item(self, data) -> tuple[sdk.Item, ResultError | None]:
+        """The item, and what was wrong with its artwork, which is then left out."""
+        data = mapping(data, "item")
+        kind = text(data, "kind", 20)
+        if kind not in self.manifest.content:
+            raise ResultError("item: its kind is not in the manifest's content")
+        art = problem = None
+        if data.get("art") is not None:
+            try:
+                art = self.location(data["art"])
+            except ResultError as err:
+                problem = err
+        item = sdk.Item(
+            key=key(data.get("key")),
+            kind=kind,
+            title=text(data, "title", 500),
+            subtitle=text(data, "subtitle", 500, None),
+            duration=number(data, "duration", 0, 10**7),
+            live=flag(data, "live"),
+            playable=flag(data, "playable") and "resolve" in self.manifest.capabilities,
+            browsable=flag(data, "browsable") and "browse" in self.manifest.capabilities,
+            downloadable=flag(data, "downloadable") and "download" in self.manifest.capabilities,
+            format=self.format(data["format"]) if data.get("format") is not None else None,
+            art=art,
+        )
+        return item, problem
+
+    def page(self, data, limit: int) -> sdk.Page:
+        data = mapping(data, "page")
+        items = data.get("items")
+        if not isinstance(items, list) or len(items) > limit:
+            raise ResultError(f"page: items must be a list of at most {limit}")
+        good, bad, artless = [], [], []
+        for data_of_one in items:  # a source's list often has a few odd ones, which shouldn't cost the others
+            try:
+                item, problem = self._item(data_of_one)
+            except ResultError as err:
+                bad.append(err)
+                continue
+            good.append(item)
+            if problem:
+                artless.append(problem)
+        if bad:
+            self.log(f"left out {len(bad)} of {len(items)} items; the first: {bad[0]}")
+        if artless:
+            self.log(f"left out the artwork of {len(artless)} items; the first: {artless[0]}")
+        return sdk.Page(good, key(data["next"], "next") if data.get("next") else None)
+
+    def stream(self, data) -> sdk.Stream:
+        data = mapping(data, "stream")
+        return sdk.Stream(
+            source=self.location(data.get("source"), held=True),
+            format=self.format(data.get("format")),
+            live=flag(data, "live"),
+            duration=number(data, "duration", 0, 10**7),
+        )
+
+    def location(self, data, held=False):
+        data = mapping(data, "source")
+        kind = data.get("type")
+        if kind == "file":
+            path = data.get("path")
+            if not isinstance(path, str) or not 0 < len(path) <= 1000 or path[0] == "/" or ".." in path.split("/"):
+                raise ResultError("source: path must be inside the connector's folder")
+            return sdk.File(path)
+        if kind == "url":
+            try:
+                own = urls.check(self.manifest, data.get("url"), self.settings, self.secrets)
+            except urls.UrlError as err:
+                raise ResultError(f"source: the URL {err}") from None
+            return sdk.Url(data["url"], headers(data.get("headers")) if own else {})
+        if kind == "held" and held:
+            if "live" not in self.manifest.capabilities:
+                raise ResultError("source: a held stream needs the capability live")
+            return sdk.Held()
+        raise ResultError("source: must be a file or a url")
+
+    @staticmethod
+    def format(data) -> sdk.Format:
+        data = mapping(data, "format")
+        codec = text(data, "codec", 20)
+        lossless = data.get("lossless")
+        if lossless is not None and not isinstance(lossless, bool):
+            raise ResultError("lossless must be true or false")
+        return sdk.Format(
+            codec=codec if codec in CODECS else "other",
+            container=text(data, "container", 20, None),
+            bitrate=whole(data, "bitrate", 1, 100_000),
+            sample_rate=whole(data, "sample_rate", 1, 10**7),
+            bit_depth=whole(data, "bit_depth", 1, 64),
+            channels=whole(data, "channels", 1, 64),
+            lossless=lossless,
+        )
+
+    @staticmethod
+    def metadata(data) -> sdk.Metadata:
+        data = mapping(data, "metadata")
+        mbid = mapping(data.get("mbid") or {}, "mbid")
+        if len(mbid) > 10:
+            raise ResultError("mbid has too many entries")
+        return sdk.Metadata(
+            title=text(data, "title", 500, None), artists=texts(data, "artists"), album=text(data, "album", 500, None),
+            album_artist=text(data, "album_artist", 500, None), track_number=whole(data, "track_number", 0, 10**5),
+            disc_number=whole(data, "disc_number", 0, 10**4), year=whole(data, "year", 0, 9999),
+            genres=texts(data, "genres"), isrc=text(data, "isrc", 20, None),
+            mbid={clean(k)[:40]: text({"mbid": v}, "mbid", 40) for k, v in mbid.items()},
+            license=text(data, "license", 300, None),
+        )
+
+
+REQUIRED = object()
+
+
+def mapping(data, name) -> dict:
+    if not isinstance(data, dict):
+        raise ResultError(f"{name} must be an object")
+    return data
+
+
+def clean(value: str) -> str:
+    """Text for people: sources put anything in a title, so control characters become spaces rather than errors."""
+    value = "".join(" " if unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") else c for c in value)
+    return " ".join(value.split())
+
+
+def text(data, name, most, default=REQUIRED):
+    value = data.get(name)
+    if value is None and default is not REQUIRED:
+        return default
+    if not isinstance(value, str) or (not (value := clean(value[: most * 4])[:most]) and default is REQUIRED):
+        raise ResultError(f"{name} must be text")
+    return value or default
+
+
+def texts(data, name) -> list[str]:
+    values = data.get(name) or []
+    if not isinstance(values, list) or len(values) > 100 or not all(isinstance(v, str) for v in values):
+        raise ResultError(f"{name} must be a list of at most 100 texts")
+    return [v for value in values if (v := clean(value[:2000])[:500])]
+
+
+def key(value, name="key") -> str:
+    """Keys go back to the connector unchanged, so these are refused rather than cleaned."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 1000 or not value.isprintable():
+        raise ResultError(f"{name} must be 1 to 1000 printable characters")
+    return value
+
+
+def flag(data, name) -> bool:
+    value = data.get(name, False)
+    if not isinstance(value, bool):
+        raise ResultError(f"{name} must be true or false")
+    return value
+
+
+def number(data, name, low, high):
+    value = data.get(name)
+    if value is None:
+        return None
+    if type(value) not in (int, float) or not low <= value <= high:
+        raise ResultError(f"{name} must be a number from {low} to {high}")
+    return value
+
+
+def whole(data, name, low, high):
+    value = number(data, name, low, high)
+    if value is not None and value != int(value):
+        raise ResultError(f"{name} must be a whole number")
+    return None if value is None else int(value)
+
+
+def headers(data) -> dict[str, str]:
+    data = mapping(data or {}, "headers")
+    if len(data) > 20:
+        raise ResultError("headers: at most 20")
+    for name, value in data.items():
+        if not HEADER_NAME.fullmatch(name) or name.lower() in OWN_HEADERS:
+            raise ResultError("headers: a name isn't allowed")
+        if not isinstance(value, str) or not re.fullmatch(r"[\x20-\x7e]{0,2000}", value):
+            raise ResultError("headers: a value isn't allowed")
+    return dict(data)

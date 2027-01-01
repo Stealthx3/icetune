@@ -69,6 +69,15 @@ def status(pid="self"):
     return dict(line.split(":\t", 1) for line in lines if ":\t" in line)
 
 
+def container_memory():
+    """The container's memory limit in MiB, so that IceTune starts no more than fit; None when there is no limit."""
+    try:
+        limit = read("/sys/fs/cgroup/memory.max").strip()
+    except OSError:
+        return None  # an older control-group layout
+    return int(limit) // (1024 * 1024) if limit.isdigit() else None
+
+
 def check_setup():
     """Refuse to run in a container that isn't as closed as the isolation relies on."""
     own = status()
@@ -329,7 +338,7 @@ class Launcher:
             number = msg.get("id")
             op = msg.get("op")
             if op == "hello":
-                answer = {"protocol": PROTOCOL, "slots": len(self.free)}
+                answer = {"protocol": PROTOCOL, "slots": len(self.free), "memory_mb": container_memory()}
                 fds = [self.gateway.fileno()]
             elif op == "start":
                 uid, close = self.start(msg.get("instance"), msg.get("path"), msg.get("entry"), msg.get("memory_mb"))
@@ -363,8 +372,8 @@ class Launcher:
             raise RequestError("path: must be the absolute path of the connector's own directory")
         if not isinstance(entry, str) or not ENTRY.fullmatch(entry):
             raise RequestError("entry: must be module:attribute")
-        if type(memory_mb) is not int or not 16 <= memory_mb <= 1024:
-            raise RequestError("memory_mb: must be 16 to 1024")
+        if type(memory_mb) is not int or not 32 <= memory_mb <= 1024:
+            raise RequestError("memory_mb: must be 32 to 1024")
         if instance in self.running:
             raise RequestError("already running")
         end = time.monotonic() + 2
@@ -413,8 +422,9 @@ class Launcher:
         """End the connector for certain and empty its folder, in a process of its own so that nobody waits for it.
         The slot is free again once that worked; until then `tick` tries again."""
         self.closing[connector.uid] = connector
-        connector.retry = time.monotonic() + RETRY
-        if not self.kill(connector):
+        ended = self.kill(connector)
+        connector.retry = time.monotonic() + RETRY  # from now: `kill` may have waited for seconds
+        if not ended:
             self.log(f"user {connector.uid}: its process doesn't end; will try again")
             return
         with contextlib.suppress(OSError):  # no room for a process now

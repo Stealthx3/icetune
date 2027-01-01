@@ -24,7 +24,7 @@ services:
       ICETUNE_USER: "10001:10001"
     tmpfs: ["/scratch:size=64m,nr_inodes=4096,nosuid,nodev,noexec"]
     volumes: ["../..:/work:ro", "control:/run/icetune"]
-    mem_limit: 512m  # room for four connectors at the default 128 MB
+    mem_limit: 512m  # room for three connectors at the default 128 MB
     memswap_limit: 512m
     pids_limit: 1100  # 32 slots of 32 threads each
     cpus: 1.0
@@ -35,7 +35,7 @@ services:
     user: "10001:10001"
     networks: [app]
     tmpfs: ["/extensions:size=8m,uid=10001"]
-    volumes: ["../..:/work:ro", "control:/run/icetune:ro"]
+    volumes: ["../..:/work:ro", "control:/run/icetune:ro", "${DEPS:?run.sh sets it}:/deps:ro"]
 
   control:
     <<: *common

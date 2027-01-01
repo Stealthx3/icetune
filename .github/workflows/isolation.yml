@@ -6,10 +6,10 @@ name: isolation
 on:
   push:
     branches: [main]
-    paths: ["src/icetune/runner/**", "tests/isolation/**", ".github/workflows/isolation.yml"]
+    paths: ["src/icetune/**", "tests/isolation/**", "tests/lab_sdk_connectors.py", "requirements.txt", ".github/workflows/isolation.yml"]
   pull_request:
     branches: [main]
-    paths: ["src/icetune/runner/**", "tests/isolation/**", ".github/workflows/isolation.yml"]
+    paths: ["src/icetune/**", "tests/isolation/**", "tests/lab_sdk_connectors.py", "requirements.txt", ".github/workflows/isolation.yml"]
   workflow_dispatch:
 
 permissions:

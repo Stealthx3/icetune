@@ -576,7 +576,8 @@ paths:
         Creating the job reserves one download of the source's cap, so jobs that are never confirmed can't get around
         it; a cap with nothing left gets 429 cap-reached. The job counts from the first audio byte it sends, once
         however often the file is requested, and stays counted when it is cancelled, expires or is never confirmed.
-        The reservation is released only when the job ends without having sent any audio, or when the source failed.
+        The reservation is released only when the job ends without having sent any audio, or when the source failed;
+        a timeout caused by the client's own slow reading isn't a source failure.
         A job expires 24 hours after it becomes ready.
       security:
         - clientToken: [download]

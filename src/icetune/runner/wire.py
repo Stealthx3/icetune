@@ -9,10 +9,15 @@ import json
 import struct
 
 HEADER = struct.Struct(">cI")
+STREAM_ID = 4  # audio frames begin with the number of the call they answer, as 4 big-endian bytes
+PIECE = 256 * 1024  # the most audio in one frame
+# The most characters of an error or log line that a connector's side sends. It doesn't cut shorter: IceTune removes
+# secrets first and cuts then, or half a secret could be left.
+TEXT = 80_000
 LIMITS = {
     b"J": 1024 * 1024,  # a JSON message
-    b"B": 256 * 1024,  # a chunk of audio
-    b"E": 0,  # end of audio
+    b"B": STREAM_ID + PIECE,  # a piece of audio
+    b"E": STREAM_ID,  # end of audio
 }
 
 
@@ -39,9 +44,13 @@ def message(obj) -> bytes:
     return frame(b"J", json.dumps(obj, separators=(",", ":")).encode())
 
 
+def not_json(name):
+    raise ValueError(f"{name} is not JSON")
+
+
 def parse_message(payload: bytes) -> dict:
     try:
-        obj = json.loads(payload)
+        obj = json.loads(payload, parse_constant=not_json)
     except (ValueError, RecursionError) as err:
         raise WireError(f"not a JSON message: {type(err).__name__}") from None
     if not isinstance(obj, dict):

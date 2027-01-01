@@ -60,6 +60,20 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   another's code and get its secrets
 - **2026-12-31** · decision · coordinating session (owner may veto) · CPU shares per connector wait until custom
   connectors (0.4) — _why:_ F1 to 0.3 run built-in connectors only
+- **2026-12-31** · decision · session (owner may veto) · Connector API 0.1: connectors are Python classes with coroutine
+  methods, answer with plain data, and name a file or URL instead of sending the audio. Only a live stream they hold
+  open themselves goes through their channel (`docs/CONNECTOR-API.md`) — _why:_ audio that IceTune fetches itself needs
+  no copying through a second process, and its address can be checked; it stays changeable until it is frozen at 1.0
+- **2026-12-31** · decision · session (owner may veto) · IceTune starts no more connectors than the runner's memory
+  holds, less 96 MB for the launcher and scratch files: each counts with its manifest's `memory_mb` — _why:_ when the container runs full, the kernel may end an honest
+  connector
 - **2026-12-31** · decision · coordinating session (owner may veto) · Accepted as a limit: two connectors that want to
   can pass each other data (`docs/RUNNER.md` lists the ways) — _why:_ hiding processes from each other needs
   `SYS_ADMIN` in the launcher, and would close only some of the ways
+- **2026-12-31** · decision · coordinating session (owner may veto) · A connector's unexpected exception reaches the log
+  only, never a caller; a hanging connector is started again after three calls in a row; one bad item doesn't cost the
+  page — _why:_ the review of icetune#10; exception texts often hold addresses with keys
+- **2027-01-01** · decision · coordinating session (owner may veto) · A connector gets at least 32 MB (`memory_mb`) —
+  _why:_ an empty one fails to start with 16 MB and works from 20
+- **2027-01-01** · decision · coordinating session (owner may veto) · Slow starts under load are settled together with the
+  CPU shares (0.4); until then `docs/RUNNER.md` gives the measured times — _why:_ F1 to 0.3 run built-in connectors only

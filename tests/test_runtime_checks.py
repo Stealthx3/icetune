@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The checks on what connectors return: URLs, files and answers. Each group of refusals has a control."""
+import ipaddress
+import os
+
+import pytest
+
+from icetune import manifest as manifests
+from icetune.runtime import results, settings, urls
+from icetune.runtime.files import MAX_READ, FileError, Folder
+
+
+def manifest(**more):
+    return manifests.check({
+        "manifest": 0, "id": "odd", "name": "Odd", "version": "1.0.0", "kind": "code", "entry": "a:B", "api": "0.1",
+        "capabilities": ["search", "resolve"], "content": ["track"], "license": "MIT",
+        "hosts": [{"host": "api.example.org", "purpose": "P"}, {"host": "*.cdn.example.net", "purpose": "P"}], **more})
+
+
+OPEN = manifest(
+    open_hosts={"from": ["content", "setting:feed"], "schemes": ["https", "http"], "ports": "any", "purpose": "P"},
+    settings=[{"key": "feed", "type": "url", "label": "F"}])
+CLOSED = manifest()
+FEED = {"feed": "https://feeds.example.com:8443/list"}
+
+
+@pytest.mark.parametrize("url, own", [
+    ("https://api.example.org/a?b=c", True),
+    ("https://eu.cdn.example.net/x", True),
+    ("https://feeds.example.com/other", True),
+    ("http://radio.example.com:8000/stream", False),
+    ("http://8.8.8.8:8000/stream", False),  # pii-scan: allow (a public resolver's address)
+    ("https://[2606:4700:4700::1111]/", False),  # pii-scan: allow (a public resolver's address)
+    ("http://api.example.org/", False),  # declared for https only, so it counts as an open host
+    ("https://a.b.cdn.example.net/x", False),
+])
+def test_control_urls_that_pass(url, own):
+    assert urls.check(OPEN, url, FEED, []) is own
+
+
+@pytest.mark.parametrize("url", [
+    "file:///etc/passwd", "ftp://radio.example.com/", "gopher://radio.example.com/", "data:text/plain,x", "//x.org/",
+    "", "https://", "https:///x", "radio.example.com", None, 5, "https://a b.org/", "https://a.org/\n",
+    "https://a.org\\@b.org/", "https://radio.example.com:99999/",
+    "https://user:pass@radio.example.com/",  # pii-scan: allow (not an email address)
+    "https://radio.example.com:x/", "http://localhost/", "http://localhost:8740/", "http://icetune:8740/",
+    "http://router.lan/", "http://nas.local/", "http://x.localhost/", "http://metadata.google.internal/",
+    "http://nas.home.arpa/", "http://radio.example.com./", "http://127.1/", "http://2130706433/", "http://0/",
+    "http://127.0.0.1/",  # pii-scan: allow (a special address that must be refused)
+    "http://0x7f.0.0.1/",  # pii-scan: allow (a special address that must be refused)
+    "http://0177.0.0.1/",  # pii-scan: allow (a special address that must be refused)
+    "http://0.0.0.0/",  # pii-scan: allow (a special address that must be refused)
+    "http://10.0.0.5/",  # pii-scan: allow (a special address that must be refused)
+    "http://172.17.0.1/",  # pii-scan: allow (a special address that must be refused)
+    "http://192.168.1.1/",  # pii-scan: allow (a special address that must be refused)
+    "http://169.254.169.254/",  # pii-scan: allow (a special address that must be refused)
+    "http://100.64.0.1/",  # pii-scan: allow (a special address that must be refused)
+    "http://192.0.2.1/",  # pii-scan: allow (a special address that must be refused)
+    "http://198.18.0.1/",  # pii-scan: allow (a special address that must be refused)
+    "http://224.0.0.1/",  # pii-scan: allow (a special address that must be refused)
+    "http://255.255.255.255/",  # pii-scan: allow (a special address that must be refused)
+    "http://[::1]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[::]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[fe80::1]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[fd00::1]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[ff02::1]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[::ffff:127.0.0.1]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[::ffff:10.0.0.5]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[::127.0.0.1]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[64:ff9b::a00:5]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[64:ff9b:1::a00:5]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[2002:a00:5::1]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[2001::1]/",  # pii-scan: allow (a special address that must be refused)
+    "http://[fe80::1%25eth0]/",  # pii-scan: allow (a special address that must be refused)
+])
+def test_refused_urls(url):
+    with pytest.raises(urls.UrlError):
+        urls.check(OPEN, url, FEED, [])
+
+
+def test_ipv6_forms_of_public_addresses_are_judged_by_the_address_inside():
+    for text in ("::ffff:8.8.8.8",  # pii-scan: allow (a public resolver's address)
+                 "64:ff9b::808:808",  # pii-scan: allow (the same, carried in IPv6)
+                 "2002:808:808::1"):  # pii-scan: allow (the same, carried in IPv6)
+        assert urls.public(ipaddress.ip_address(text))
+
+
+def test_without_open_hosts_only_declared_ones_pass():
+    assert urls.check(CLOSED, "https://api.example.org/", {}, [])
+    for url in ("https://radio.example.com/", "http://api.example.org/", "https://api.example.org:8443/"):
+        with pytest.raises(urls.UrlError, match="manifest declares"):
+            urls.check(CLOSED, url, {}, [])
+
+
+def test_secrets_in_urls():
+    secret = "s3cret/token+1"
+    forms = [secret, "s3cret%2Ftoken%2B1", "S3CRET/TOKEN+1", "czNjcmV0L3Rva2VuKzE=", secret.encode().hex()]
+    for form in forms:
+        with pytest.raises(urls.UrlError, match="secrets"):
+            urls.check(OPEN, f"https://radio.example.com/?k={form}", FEED, [secret])
+        assert urls.check(OPEN, f"https://api.example.org/?k={form}", FEED, [secret])  # its own host may have it
+
+
+def checker(m=OPEN):
+    return results.Checker(m, FEED, [])
+
+
+def test_headers_go_to_the_connector_s_own_hosts_only():
+    def headers(url, sent):
+        return checker().location({"type": "url", "url": url, "headers": sent}).headers
+
+    assert headers("https://api.example.org/", {"X-Key": "k"}) == {"X-Key": "k"}
+    assert headers("https://radio.example.com/", {"X-Key": "k"}) == {}
+    for bad in ({"Host": "x"}, {"Range": "x"}, {"A b": "x"}, {"A": "x\r\nB: y"}, {"A": 1}, ["A"]):
+        with pytest.raises(results.ResultError):
+            headers("https://api.example.org/", bad)
+
+
+GOOD = {"key": "k", "kind": "track", "title": "T", "duration": 1.5, "playable": True}
+
+
+def test_control_a_good_item_passes():
+    item = checker().item({**GOOD, "unknown": 1, "downloadable": True, "browsable": True})
+    assert (item.title, item.duration, item.playable) == ("T", 1.5, True)
+    assert not item.downloadable and not item.browsable  # the manifest doesn't claim these
+
+
+@pytest.mark.parametrize("change", [
+    {"key": ""}, {"key": "a\nb"}, {"key": "x" * 1001}, {"key": 1}, {"kind": "album"}, {"kind": None}, {"title": ""},
+    {"title": "\n"}, {"title": 5}, {"duration": -1}, {"duration": True}, {"duration": "1"}, {"duration": 10**400},
+    {"duration": float("nan")}, {"duration": float("inf")}, {"playable": "yes"}, {"format": "mp3"},
+    {"format": {"codec": "mp3", "bitrate": 1.5}},
+])
+def test_refused_items(change):
+    with pytest.raises(results.ResultError):
+        checker().item(GOOD | change)
+
+
+@pytest.mark.parametrize("art", [
+    {"type": "held"}, {"type": "url", "url": "file:///x"}, {"type": "file", "path": "../x"},
+    {"type": "file", "path": "/etc/passwd"}, 5,
+])
+def test_refused_artwork_is_left_out(art):
+    item = checker().item({**GOOD, "art": art})
+    assert item.art is None and item.title == "T"
+    assert checker().item({**GOOD, "art": {"type": "file", "path": "a.png"}}).art  # control
+
+
+def test_a_held_stream_needs_the_capability():
+    answer = {"source": {"type": "held"}, "format": {"codec": "mp3"}}
+    with pytest.raises(results.ResultError, match="live"):
+        checker().stream(answer)
+    assert checker(manifest(capabilities=["resolve", "live"])).stream(answer)
+
+
+def test_files_stay_in_the_folder(tmp_path):
+    root = tmp_path / "own"
+    (root / "a").mkdir(parents=True)
+    (tmp_path / "secret").write_text("no")
+    (root / "a/f").write_text("yes")
+    (root / "link").symlink_to("../secret")
+    (root / "up").symlink_to("..")
+    os.mkfifo(root / "pipe")
+    (root / "big").write_bytes(b"x" * (MAX_READ + 1))
+    folder = Folder(root)
+    assert folder.read("a/f") == folder.read("./a//f") == b"yes"
+    assert folder.names("") == ["a/", "big", "link", "pipe", "up"] and folder.names("a") == ["f"]
+    for path in ("../secret", "a/../../secret", "/etc/passwd", "link", "up/secret", "up/own/a/f", "pipe", "a", "",
+                 "none", "big", "a\0", "\ud800", 5, None, "x" * 2000):
+        with pytest.raises(FileError):
+            folder.read(path)
+    for path in ("..", "up", "a/f", "none"):
+        with pytest.raises(FileError):
+            folder.names(path)
+
+
+def test_settings():
+    m = manifest(settings=[
+        {"key": "n", "type": "integer", "label": "N", "minimum": 1, "maximum": 5, "default": 2},
+        {"key": "s", "type": "secret", "label": "S", "required": True}, {"key": "b", "type": "boolean", "label": "B"},
+        {"key": "c", "type": "choice", "label": "C", "choices": [{"value": "x", "label": "X"}]},
+        {"key": "u", "type": "url", "label": "U"}, {"key": "p", "type": "path", "label": "P"}])
+    assert settings.resolve(m, {"s": "secret"}) == {"n": 2, "s": "secret"}
+    full = {"n": 5, "s": "secret", "b": False, "c": "x", "u": "https://a.example.org/", "p": "a/b"}
+    assert settings.resolve(m, full) == full and settings.secrets(m, full) == ["secret"]
+    for bad in ({}, {"s": ""}, {"n": 6}, {"n": True}, {"n": "2"}, {"b": 1}, {"c": "y"}, {"u": "file:///x"}, {"u": "x"},
+                {"u": "http://["}, {"p": "/a"}, {"p": "a/../.."}, {"s": "a\nb"}, {"z": 1}):
+        with pytest.raises(settings.SettingsError) as caught:
+            settings.resolve(m, ({"s": "secret"} if bad and "s" not in bad else {}) | bad)
+        assert "secret" not in str(caught.value)
+
+
+def test_whole_numbers_have_limits_without_the_manifest_naming_any():
+    m = manifest(settings=[{"key": "n", "type": "integer", "label": "N"}])
+    assert settings.resolve(m, {"n": 10**12}) and settings.resolve(m, {"n": -10**12})
+    for value in (10**12 + 1, -10**12 - 1):
+        with pytest.raises(settings.SettingsError):
+            settings.resolve(m, {"n": value})

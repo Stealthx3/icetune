@@ -22,6 +22,13 @@ finish() {
 }
 trap finish EXIT
 
+# IceTune's packages, for the part that runs its supervisor. Connectors and the runner need none.
+DEPS=$(mktemp -d)
+export DEPS
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$DEPS:/deps" -v "$(cd ../.. && pwd)/requirements.txt:/r.txt:ro" \
+  python:3.13-slim pip install -q --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: \
+  --target /deps -r /r.txt
+chmod 755 "$DEPS"
 docker compose up -d --quiet-pull runner icetune
 net=icetune-isolation_app
 id=$(docker compose ps -q icetune)
@@ -78,6 +85,7 @@ timeout 420 docker compose exec -T -e TARGETS="$TARGETS" -e CONTROL="$CONTROL" -
   -e SYSCALLS="$SYSCALLS" -e UNFILTERED_USER="$UNFILTERED_USER" -e UNFILTERED_ROOT="$UNFILTERED_ROOT" icetune \
   python tests/isolation/drive.py || status=1
 
+timeout 120 docker compose exec -T -e PYTHONPATH=/work/src:/deps icetune python tests/isolation/runtime.py || status=1
 if crashed; then echo "FAIL a crashed connector's memory went to the host's crash handler"; status=1
 else echo "ok   a crashed connector's memory doesn't go to the host's crash handler"; fi
 
