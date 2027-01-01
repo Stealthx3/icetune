@@ -121,12 +121,12 @@ def test_making_room_holds_nobody_up(lab, monkeypatch):  # noqa: F811
             monkeypatch.setattr(store, name, value)
         slowest = 0
         async with it.http.get(url) as response:
-            while it.register.over():
+            while await it.register.ask(it.register.over):
                 began = time.monotonic()
                 assert len((await it.good("/api/v1/search?q=x"))["items"]) == 50
                 await response.content.readexactly(1000)
                 slowest = max(slowest, time.monotonic() - began)
-        assert slowest < 1 and rows(it.register) < 5_100
+        assert 0 < slowest < 1 and await it.register.ask(rows, it.register) < 5_100
 
     lab(test)
 
