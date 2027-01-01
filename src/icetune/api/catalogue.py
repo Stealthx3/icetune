@@ -96,8 +96,9 @@ class Catalogue:
             fields = compact(item) | {"duration": item.duration}  # null there, when it isn't known
             for own in ("key", "art", "downloadable"):
                 fields.pop(own, None)
-            # Artwork behind an address waits for the egress gateway (F2): the address may hold a key.
-            seen.append((item.key, fields, item.art.path if isinstance(item.art, sdk.File) else None))
+            # An address isn't kept: it may hold a token. A path in the folder never begins with "/".
+            art = item.art.path if isinstance(item.art, sdk.File) else f"/{item.key}" if item.art else None
+            seen.append((item.key, fields, art))
 
         def remember():
             return self.register.remember(instance, seen, connector), self.register.over()

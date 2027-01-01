@@ -849,8 +849,7 @@ def test_art(lab):
         (folder / "a.png").write_bytes(PNG)
         (folder / "b.svg").write_text("<svg><script/></svg>")
         shelf.items = {n: sdk.Item(n, "track", n, art=sdk.File(n)) for n in ("a.png", "b.svg", "none")}
-        shelf.items["u"] = sdk.Item("u", "track", "u", art=sdk.Url("https://api.example.org/a.png"))
-        good, svg, none, url = (await it.good("/api/v1/search?q=x"))["items"]
+        good, svg, none = (await it.good("/api/v1/search?q=x"))["items"]
         status, headers, data = await it.ask(good["art"])
         assert (status, data, headers["Content-Type"]) == (200, PNG, "image/png")
         assert headers["Cache-Control"] == "private, max-age=86400"
@@ -858,7 +857,6 @@ def test_art(lab):
         (folder / "a.png").write_bytes(PNG + b"new")
         assert (await it.ask(good["art"], headers={"If-None-Match": headers["ETag"]}))[0] == 200
         assert await it.problem(svg["art"]) == await it.problem(none["art"]) == "source-failed"
-        assert "art" not in url
         assert await it.problem("/api/v1/art/" + "a" * 32) == "not-found"
         assert await it.problem(good["art"], token="") == "token-invalid"
 
@@ -930,8 +928,6 @@ def test_resolve_requests(lab):
         for body in (b"[]", b"{", b'{"format": "wma"}', b'{"format": []}', b'{"instance": "A B"}', b"[" * 50000,
                      b'{"format": "opus", "format": "original"}', b" " * 70000 + b"{}"):
             assert await it.problem(path, "POST", data=body) == "invalid-request", body[:50]
-        SHELVES["one"].streams["a"] = sdk.Stream(sdk.Url("https://api.example.org/?key=k"), sdk.Format("mp3"))
-        assert await it.problem(path, "POST") == "source-failed"
         SHELVES["one"].streams["a"] = sdk.Stream(sdk.File("none"), sdk.Format("mp3"))
         assert await it.problem((await it.good(path, "POST"))["url"], token="") == "source-failed"
 

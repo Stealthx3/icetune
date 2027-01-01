@@ -32,6 +32,7 @@ MAX_DELAY = 300
 HEALTHY_AFTER = 120  # seconds of running after which an end counts as the first again
 LOG_LINES = 60  # a minute, per instance
 AT_HOME = "This address is in your home network. IceTune can't reach it in this version{}."
+AT_HOME_ENTRY = ("An entry that an app asked for leads into your home network. IceTune can't reach it in this version.")
 NOT_RUNNING = "the connector isn't running"  # why not is for the administrator: see Instance.problem
 
 
@@ -150,8 +151,10 @@ class Instance:
 
     @property
     def refusal(self) -> str | None:
-        """Why IceTune refused the connector's last request, if the address leads into the home network. The connector
-        itself never learns that: with names of its choice it could find out what is there."""
+        """Why IceTune refused the last request, if the address leads into the home network. The connector and apps
+        never learn that: with names of its choice a connector could find out what is there."""
+        if self.line.content_at_home:
+            return AT_HOME_ENTRY
         if not self.line.at_home:
             return None
         kinds = {s["type"] for s in self.manifest.data.get("settings", [])}

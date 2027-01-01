@@ -46,12 +46,32 @@ def to(place, status="302 Found"):
     return answer(b"", f"Location: {place}", status=status)
 
 
+class File:
+    """One that is served in parts, as usual servers do."""
+
+    def __init__(self, data, *headers, parts=True):
+        self.data, self.headers, self.parts = data, headers, parts
+
+    def answer(self, asked):
+        size, span = len(self.data), asked.get("range")
+        if not self.parts or not span:
+            return answer(self.data, *self.headers)
+        first, last = span.removeprefix("bytes=").split("-")
+        start = int(first) if first else max(0, size - int(last))
+        end = min(size, int(last) + 1) if first and last else size
+        if start >= end:
+            return answer(b"", f"Content-Range: bytes */{size}", status="416 Range Not Satisfiable")
+        return answer(self.data[start:end], f"Content-Range: bytes {start}-{end - 1}/{size}", *self.headers,
+                      status="206 Partial Content")
+
+
 class World:
     def __init__(self, gate, names):
         self.gateway, self.names, self.asked = gate, names, []
         self.pages = {"/": answer(b"hello", "X-A: 1", "x-a: 2")}
         self.connects, self.dead, self.requests, self.served = [], set(), [], 0
         self.lines = []
+        self.local = set()  # ports on this machine that the test itself talks to
 
     def line(self, manifest=MANIFEST, secrets=(), **settings):
         self.lines.append(self.gateway.line(manifest, settings, list(secrets)))
@@ -68,6 +88,8 @@ class World:
                 body = await reader.readexactly(int(headers.get("content-length", 0)))
                 self.requests.append((number, method, path, headers, body))
                 page = self.pages[path]
+                if isinstance(page, File):
+                    page = page.answer(headers)
                 if callable(page):
                     await page(writer)
                     break
@@ -95,44 +117,48 @@ class World:
         return caught.value
 
 
+@contextlib.asynccontextmanager
+async def made_up(monkeypatch, own=None):
+    """The made-up internet, as a World, while it lasts."""
+    def ask(name):
+        it.asked.append(name)
+        found = it.names[name]
+        if isinstance(found, Exception):
+            raise found
+        return found() if callable(found) else list(found)
+
+    it = World(None, {"api.example.org": [WEB], "two.example.org": [WEB2], "radio.example.com": [WEB]})
+    real = asyncio.selector_events.BaseSelectorEventLoop.sock_connect
+
+    async def sock_connect(loop, sock, address):
+        if sock.family == socket.AF_INET and address[1] not in it.local:
+            it.connects.append(address)
+            if address[0] in it.dead:
+                raise ConnectionRefusedError("nobody there")
+            address = ("127.0.0.1", it.port)
+        await real(loop, sock, address)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio.selector_events.BaseSelectorEventLoop, "sock_connect", sock_connect)
+        near = ipaddress.ip_network(NEAR)
+        it.gateway = Gateway(own or Own([ipaddress.ip_network(HOME)], ask=ask, connected=lambda: [near]), ask)
+        server = await asyncio.start_server(it.serve, "127.0.0.1", 0)
+        it.port = server.sockets[0].getsockname()[1]
+        it.line()
+        try:
+            yield it
+        finally:
+            for line in it.lines:
+                await line.close()
+            server.close()
+
+
 @pytest.fixture
 def world(monkeypatch):
-    def runner(test, own=None, **names):
-        names = {"api.example.org": [WEB], "two.example.org": [WEB2], "radio.example.com": [WEB]}
-
-        def ask(name):
-            it.asked.append(name)
-            found = it.names[name]
-            if isinstance(found, Exception):
-                raise found
-            return found() if callable(found) else list(found)
-
-        it = World(None, names)
-        real = asyncio.selector_events.BaseSelectorEventLoop.sock_connect
-
-        async def sock_connect(loop, sock, address):
-            if sock.family == socket.AF_INET:
-                it.connects.append(address)
-                if address[0] in it.dead:
-                    raise ConnectionRefusedError("nobody there")
-                address = ("127.0.0.1", it.port)
-            await real(loop, sock, address)
-
-        monkeypatch.setattr(asyncio.selector_events.BaseSelectorEventLoop, "sock_connect", sock_connect)
-
+    def runner(test, own=None):
         async def main():
-            near = ipaddress.ip_network(NEAR)
-            it.gateway = Gateway(own or Own([ipaddress.ip_network(HOME)], ask=ask, connected=lambda: [near]), ask)
-            server = await asyncio.start_server(it.serve, "127.0.0.1", 0)
-            it.port = server.sockets[0].getsockname()[1]
-            it.line()
-            try:
-                async with asyncio.timeout(25):
-                    await test(it)
-            finally:
-                for line in it.lines:
-                    await line.close()
-                server.close()
+            async with made_up(monkeypatch, own) as it, asyncio.timeout(25):
+                await test(it)
 
         asyncio.run(main())
 

@@ -513,8 +513,9 @@ class Register(Store):
         self.measure()
 
     def remember(self, instance: str, seen: list[tuple[str, dict, str | None]], connector: str = "") -> list:
-        """The items that a source's entries belong to. Each of `seen` is the source's key, the entry and the path of
-        its artwork. Unchanged rows are written once a day. New entries without room are None: see `full`."""
+        """The items that a source's entries belong to. Each of `seen` is the source's key, the entry and where its
+        artwork is: a path in the instance's folder, or "/" and the key when the connector has to be asked.
+        Unchanged rows are written once a day. New entries without room are None: see `full`."""
         today, rows, art = day(), {}, {}
         ids = []
         for key, item, path in seen:
@@ -680,5 +681,5 @@ class Register(Store):
         return self.item(known.id), self.item(part)
 
     def art(self, id: str) -> tuple[str, str, str] | None:
-        """The connector instance, the path in its folder, and the connector."""
+        """The connector instance, where it is (see `remember`), and the connector."""
         return self.db.execute("SELECT instance, path, connector FROM art WHERE id = ?", (id,)).fetchone()

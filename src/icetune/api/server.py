@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import hashlib
+import io
 import json
 import logging
 import re
@@ -17,12 +18,14 @@ from aiohttp.web_protocol import RequestHandler
 import icetune
 from icetune import api, player, sdk
 from icetune.api import limits
-from icetune.api.catalogue import Catalogue, compact, may
+from icetune.api.catalogue import Catalogue, compact, may, problem_of
 from icetune.api.problems import Problem
 from icetune.api.store import Client, Config, Register, digest
 from icetune.api.streams import CHUNK, Streams, opened
 from icetune.runner.launcher import INSTANCE
+from icetune.runtime.channel import CallError
 from icetune.runtime.files import FileError
+from icetune.runtime.gateway import GatewayError
 
 logger = logging.getLogger("icetune.api")
 
@@ -32,6 +35,7 @@ STARTING = 30  # seconds in which a missing runner isn't a failure yet
 KEEP_ALIVE = 75  # seconds a connection may wait for its next request, or for its first
 MAX_BODY = 64 * 1024
 MAX_ART = 10 * 1024 * 1024
+PICTURE_MEMORY = 64 * 1024 * 1024  # of pictures from addresses that are being sent
 ART_TIME = 60  # seconds to send one, so that nobody holds its place for ever
 STRANGERS = 32  # tokens that IceTune hasn't met since its start, looked up at once
 TOKEN = re.compile(r"Bearer +(itk_[A-Za-z0-9_-]{43})", re.IGNORECASE)
@@ -104,6 +108,7 @@ class Api:
         self.catalogue, self.streams = Catalogue(supervisor, register), Streams(config, supervisor)
         self.lists, self.single = limits.Places(limits.LISTS), limits.Places(limits.SINGLE)
         self.pictures = limits.Places(limits.PICTURES, limits.ALL_PICTURES)
+        self.holding = 0  # bytes of PICTURE_MEMORY
         self.met, self.strangers = set(), 0  # digests of valid tokens, and how many others are being looked up
         self.began = time.monotonic()
 
@@ -245,8 +250,14 @@ class Api:
         instance = found and self.supervisor.instances.get(found[0])
         if not instance or instance.connector != found[2]:
             raise Problem("not-found")
+        place = found[1]
+        if place.startswith("/"):
+            art = await self.picture_of(instance, place[1:])
+            if isinstance(art, sdk.Url):
+                return await self.outside_art(request, instance, art)
+            place = art.path
         try:
-            file, stat = await opened(instance.folder, found[1])
+            file, stat = await opened(instance.folder, place)
         except (FileError, OSError):
             raise Problem("source-failed", "the image can't be read", source=instance.name) from None
         whole = False
@@ -255,16 +266,8 @@ class Api:
             if stat.st_size > MAX_ART or not (kind := image_type(first)):
                 raise Problem("source-failed", "not an image IceTune serves", source=instance.name)
             version = hashlib.sha256(f"{stat.st_ino} {stat.st_size} {stat.st_mtime_ns}".encode())
-            tag = f'"{version.hexdigest()[:32]}"'
-            headers = {"ETag": tag, "Cache-Control": "private, max-age=86400", "Content-Type": kind,
-                       "Content-Security-Policy": "default-src 'none'"}
-            asked = [t.strip().removeprefix("W/") for t in request.headers.get("If-None-Match", "").split(",")]
-            if tag in asked or asked == ["*"]:
-                del headers["Content-Type"]
-                return web.Response(status=304, headers=headers)
-            response = web.StreamResponse(headers=headers)
-            response.content_length = stat.st_size
-            if request.method == "HEAD":
+            response = art_response(request, kind, version, stat.st_size)
+            if request.method == "HEAD" or response.status == 304:
                 return response
             whole = True
             return lambda: send_art(request, response, file, first)
@@ -273,6 +276,43 @@ class Api:
         finally:
             if not whole:
                 file.close()
+
+    async def picture_of(self, instance, key: str) -> sdk.File | sdk.Url:
+        """Where an item's artwork is now, from its connector."""
+        try:
+            item = await instance.item(key)
+        except CallError as err:
+            if err.kind in ("gone", "not-found", "no-source"):
+                raise Problem("not-found") from None
+            raise problem_of(err, instance.name) from None
+        if not item.art:
+            raise Problem("not-found")
+        return item.art
+
+    async def outside_art(self, request, instance, art: sdk.Url):
+        """Fetched whole, because only then is it known to be a picture of a fitting size."""
+        try:
+            data = await instance.line.picture(art.url, art.headers)
+        except GatewayError as err:
+            instance.log(f"a picture from an address: {err.reason}")
+            raise Problem("source-failed", str(err), source=instance.name) from None
+        if not (kind := image_type(data)):
+            raise Problem("source-failed", "not an image IceTune serves", source=instance.name)
+        response = art_response(request, kind, hashlib.sha256(data), len(data))
+        if request.method == "HEAD" or response.status == 304:
+            return response
+        if self.holding + len(data) > PICTURE_MEMORY:
+            raise Problem("rate-limited", "too many pictures at once", retry_after=5)
+
+        async def send():
+            self.holding += len(data)
+            try:
+                file = io.BytesIO(data)
+                return await send_art(request, response, file, file.read(CHUNK))
+            finally:
+                self.holding -= len(data)
+
+        return send
 
     # Playback
 
@@ -290,11 +330,21 @@ class Api:
         if not may(instance, "resolve"):
             raise Problem("no-source", "its connector can't play")
         stream = await self.catalogue.ask(source, lambda it: it.resolve(source.key))
-        if isinstance(stream.source, sdk.Url):
-            raise Problem("source-failed", "this version can't fetch from addresses yet", source=source.instance)
         shown = compact(stream.format)
         return web.json_response(self.streams.add(client.id, instance, source.key, stream)
                                  | {"source_format": shown, "format": shown})
+
+
+def art_response(request, kind: str, version, size: int) -> web.StreamResponse:
+    """Without the picture: that is missing when the app has this version already."""
+    tag = f'"{version.hexdigest()[:32]}"'
+    headers = {"ETag": tag, "Cache-Control": "private, max-age=86400", "Content-Security-Policy": "default-src 'none'"}
+    asked = [t.strip().removeprefix("W/") for t in request.headers.get("If-None-Match", "").split(",")]
+    if tag in asked or asked == ["*"]:
+        return web.Response(status=304, headers=headers)
+    response = web.StreamResponse(headers=headers | {"Content-Type": kind})
+    response.content_length = size
+    return response
 
 
 async def send_art(request, response, file, piece):

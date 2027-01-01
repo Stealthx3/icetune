@@ -364,7 +364,8 @@ class Line(AbstractResolver):
         self.secrets, self.tokens = secrets, tokens
         self.places, self.pictures = asyncio.Semaphore(LOOKUPS), asyncio.Semaphore(PICTURES)
         self.client = None
-        self.at_home = False  # whether the connector's last request failed because it leads into the home network
+        # Whether the last request failed because it leads into the home network: of the connector, and for an app.
+        self.at_home = self.content_at_home = False
 
     def session(self) -> aiohttp.ClientSession:
         if not self.client:
@@ -491,6 +492,14 @@ class Line(AbstractResolver):
 
     async def content(self, url: str, headers: dict, span: str | None = None) -> "Content":
         """What is behind an address that a connector returned. `span` is a Range header. Close it after use."""
+        self.content_at_home = False
+        try:
+            return await self._content(url, headers, span)
+        except GatewayError as err:
+            self.content_at_home = err.at_home
+            raise
+
+    async def _content(self, url, headers, span) -> "Content":
         extra = {"Accept-Encoding": "identity"} | ({"Range": span} if span else {})
         try:
             async with asyncio.timeout(FIRST_BYTE):
@@ -524,6 +533,21 @@ class Content:
 
     def close(self):
         self.response.close()
+
+    @property
+    def length(self) -> int | None:
+        """Of this answer's body, if the source says it."""
+        return None if "Transfer-Encoding" in self.headers else self.response.content_length
+
+    @property
+    def parts(self) -> bool:
+        return self.headers.get("Accept-Ranges", "").strip().lower() == "bytes"
+
+    @property
+    def version(self) -> str | None:
+        """Something that changes with the file. A weak ETag may stay the same when a few bytes change."""
+        tag = self.headers.get("ETag", "").strip()
+        return tag if tag and not tag.startswith("W/") else self.headers.get("Last-Modified")
 
     async def pieces(self):
         """The body, as fast as the caller takes it. A source that sends nothing or almost nothing is given up; the time
