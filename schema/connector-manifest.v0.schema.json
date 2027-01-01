@@ -129,7 +129,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "memory_mb": { "type": "integer", "minimum": 16, "maximum": 1024, "default": 128 },
+        "memory_mb": { "type": "integer", "minimum": 32, "maximum": 1024, "default": 128 },
         "cpu": { "type": "number", "exclusiveMinimum": 0, "maximum": 2, "default": 0.5 }
       }
     },

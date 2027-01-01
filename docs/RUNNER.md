@@ -73,7 +73,8 @@ address.
   back 96 MB for the launcher and the scratch files, so 512 MB holds three at the default 128 MB. It starts no more than
   fit.
 - **Busy connectors slow the others.** With one that used all the CPU it could get, another took up to 10 seconds to
-  start, and up to 25 with three of them (measured with one CPU for the runner). IceTune waits 30.
+  give its first answer, and up to 25 with three of them (measured with one CPU for the runner). With six it took 21 to
+  50 seconds, and IceTune gives up after 30. CPU shares are to settle this before custom connectors.
 - **Connectors can see that others exist**, and the command lines that name their code. Those never hold secrets.
 - **Two connectors that work together can pass each other data.** Any process may read another's name and command
   line, which a connector can change, and `/proc/net/tcp`. Locks on shared read-only files, the load and how full the

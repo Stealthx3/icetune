@@ -77,7 +77,13 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 ## Before custom connectors (0.4)
 - [ ] A connector that brings the runner down is slowed like one that crashes: today the delays start anew when the
       runner itself dies
-- [ ] CPU shares per connector (ruling of 31 Dec)
+- [ ] CPU shares per connector (ruling of 31 Dec), and with them slow starts under load: with six busy connectors a
+      first answer took 21 to 50 seconds, and IceTune gives up after 30
+- [ ] A channel with more than a fixed amount of unsent data ends: today one log line every 20 seconds keeps a connector
+      "ok" while it reads nothing
+- [ ] The rate limit counts small audio pieces and the size of file answers too, not only JSON messages
+- [ ] Guest tests for these: 1-byte pieces; 200 file questions a second; a connector that logs but never reads, under
+      steady calls
 
 ## Platform gate (owner)
 - [ ] All four exit checks pass on the reference sources: the 0.1 alpha

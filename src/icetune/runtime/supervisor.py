@@ -112,18 +112,20 @@ class Instance:
                     raise CallError("unavailable", await self._why(launcher)) from None
             finally:
                 self.channel = None
-                if task:
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
-                    with contextlib.suppress(TimeoutError, LauncherError):
-                        async with asyncio.timeout(STOP_TIMEOUT):
-                            await asyncio.shield(launcher.ended(self.name))
-                elif sock:
-                    sock.close()
-                # Always, even if the start was given up: the runner may have made the process by then. Usually it has
-                # ended by itself, which is an error here.
-                with contextlib.suppress(LauncherError):
-                    await launcher.stop(self.name)
+                try:
+                    if task:
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                        with contextlib.suppress(TimeoutError, LauncherError):
+                            async with asyncio.timeout(STOP_TIMEOUT):
+                                await asyncio.shield(launcher.ended(self.name))
+                    elif sock:
+                        sock.close()
+                finally:
+                    # Always, even if the start was given up (the runner may have made the process by then) or the
+                    # instance is removed during the wait above. Usually it has ended by itself, an error here.
+                    with contextlib.suppress(LauncherError):
+                        await launcher.stop(self.name)
 
     async def _why(self, launcher):
         reasons = {"memory": f"it used more than its {self.manifest.memory_mb} MB of memory", "exited": "it crashed",

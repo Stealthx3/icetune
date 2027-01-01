@@ -372,8 +372,8 @@ class Launcher:
             raise RequestError("path: must be the absolute path of the connector's own directory")
         if not isinstance(entry, str) or not ENTRY.fullmatch(entry):
             raise RequestError("entry: must be module:attribute")
-        if type(memory_mb) is not int or not 16 <= memory_mb <= 1024:
-            raise RequestError("memory_mb: must be 16 to 1024")
+        if type(memory_mb) is not int or not 32 <= memory_mb <= 1024:
+            raise RequestError("memory_mb: must be 32 to 1024")
         if instance in self.running:
             raise RequestError("already running")
         end = time.monotonic() + 2

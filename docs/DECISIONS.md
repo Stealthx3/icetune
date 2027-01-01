@@ -73,3 +73,7 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
 - **2026-12-31** · decision · coordinating session (owner may veto) · A connector's unexpected exception reaches the log
   only, never a caller; a hanging connector is started again after three calls in a row; one bad item doesn't cost the
   page — _why:_ the review of icetune#10; exception texts often hold addresses with keys
+- **2027-01-01** · decision · coordinating session (owner may veto) · A connector gets at least 32 MB (`memory_mb`) —
+  _why:_ an empty one fails to start with 16 MB and works from 20
+- **2027-01-01** · decision · coordinating session (owner may veto) · Slow starts under load are settled together with the
+  CPU shares (0.4); until then `docs/RUNNER.md` gives the measured times — _why:_ F1 to 0.3 run built-in connectors only
