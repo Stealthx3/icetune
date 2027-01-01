@@ -66,12 +66,12 @@ An app that meets an `id` other than the one it asked for, or `aliases` it has s
 
 The register holds up to 1,000,000 entries or 2 GB, whichever comes first. Above that, room is made in small pieces:
 
-- **Entries that no source has named for longest go first,** from the instance that has most. So one connector can't push out
-  what the others have.
+- **Entries that no source has named for longest go first,** from the instance that has most of what can go, in entries or in
+  bytes, whichever there is too much of. So one connector can't push out what the others have.
 - **What an app has opened stays:** every entry that was asked for by its id, played or browsed into, and joined ones. Apps may
   have stored these ids.
-- **If only such entries are left,** new ones are refused. Lists are then `partial` and name the instance, and the panel says
-  that the register is full.
+- **When such entries take 95 %,** new ones are refused, because they would have to leave again at once. Lists are then
+  `partial` and name the instance, a list with nothing else to show answers 507 `register-full`, and the panel says so.
 - A list that was begun before and has lost entries since is `partial`, too.
 
 ## Not built yet

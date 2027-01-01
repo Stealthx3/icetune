@@ -442,7 +442,7 @@ def test_without_a_copy_nothing_is_changed(tmp_path, monkeypatch, why):
         else:
             (tmp_path / "register.db.version-2.new").mkdir()
         before = version(tmp_path / "register.db")
-        with pytest.raises(DataError, match="(?s)copy.*[Nn]ot changed: register.db") as caught:
+        with pytest.raises(DataError, match="(?s)copy.*Not changed: .*register.db") as caught:
             Register(tmp_path)
         assert "register.db" in str(caught.value) and version(tmp_path / "register.db") == before
         assert not (tmp_path / "register.db.version-2").exists()

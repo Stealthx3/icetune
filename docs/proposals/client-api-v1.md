@@ -250,6 +250,7 @@ repository or its owner's name did.
 | `internal-error` | 500 | a fault in IceTune |
 | `not-implemented` | 501 | declared, but not built in this version |
 | `source-failed` | 502 | the source failed, took too long or its connector isn't running, and no other could serve the request |
+| `register-full` | 507 | IceTune has no room for new entries, and nothing else to show; what apps opened before goes on working |
 
 ### When an app meets 429
 
@@ -262,6 +263,16 @@ its people can look at.
   is still loading.
 - In a list, one source that asks to wait is named in `errors`, and the list is `partial`. That is a source's limit, not
   IceTune's.
+
+### Ids that an app keeps
+
+IceTune keeps an id for good once an app has used it: opened the item, asked for its metadata, resolved it or looked into
+it. **An entry that was only on a list may leave** when the register needs room, and its id then answers 404 `not-found`.
+
+- **A queue made from a list and never opened can lose entries.** Ask for `/api/v1/items/{id}` for each one that the app stores,
+  such as in a saved queue or a library.
+- **On 507 `register-full`,** say that the administrator has to look at IceTune's panel. Asking again doesn't help, and nothing
+  was removed.
 
 ## Versioning and stability
 

@@ -32,7 +32,7 @@ from icetune.admin.reach import PORT, Reach, ReachError
 from icetune.admin.server import Panel
 from icetune.admin.store import TERMINAL, Admins
 from icetune.api.server import Api, Runner
-from icetune.api.store import SCOPES, Config, DataError, Register
+from icetune.api.store import SCOPES, ChangeError, Config, DataError, Register
 from icetune.runner.launcher import CONTROL, INSTANCE
 from icetune.runtime import settings
 from icetune.runtime.gateway import Gateway, Own
@@ -41,6 +41,7 @@ from icetune.runtime.supervisor import Supervisor, built_in
 logger = logging.getLogger("icetune")
 ENOUGH = 7  # seconds from the signal to the end for what is under way. Docker kills after 10
 RETRY = 10  # seconds until a data folder that can't be used is looked at again
+RETRY_MOST = 3600  # the wait doubles up to this while the databases can't be changed for a new version
 
 
 def start_instances(config: Config, supervisor: Supervisor):
@@ -62,20 +63,22 @@ def start_instances(config: Config, supervisor: Supervisor):
 async def open_data(data: Path, stop: asyncio.Event) -> tuple[Config, Register] | None:
     """The databases, as soon as they can be used; None when IceTune is to stop before. Ending instead would make Docker
     start the container over and over, with the reason between all the other lines."""
-    said = None
+    said, wait = None, RETRY
     while not stop.is_set():
         config = None
         try:
             config = Config(data)
             return config, Register(data, {it.id: it.connector for it in config.instances()})
         except DataError as err:
+            change = isinstance(err, ChangeError)  # each try can write as much as the databases hold
             if config:
                 config.close()
-            if str(err) != said:
+            if change or str(err) != said:
                 said = str(err)
-                logger.error("not serving: %s. Trying again every %d seconds", said, RETRY)
+                logger.error("not serving: %s. Trying again in %g seconds", said, wait)
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), RETRY)
+            await asyncio.wait_for(stop.wait(), wait)
+        wait = min(2 * wait, RETRY_MOST) if change else RETRY
     return None
 
 

@@ -19,7 +19,8 @@ EACH = 10  # seconds for each of several instances
 ONLY = 20  # for an item's only source
 CURSOR_LIFE = 3600
 CURSORS = 200  # kept for each client; the oldest goes first
-FULL = "IceTune's register is full, so its new entries are missing"
+FULL = "IceTune's register is full, so new entries are missing"
+ROOM = "IceTune is making room for new entries"
 LEFT = "some entries have left IceTune's register; start the listing again"
 clock = time.monotonic
 
@@ -139,8 +140,9 @@ class Catalogue:
         return item | {"id": known.id, "playable": any(s["playable"] for s in sources), "downloadable": False,
                        "sources": sources}
 
-    async def known(self, id: str) -> Known:
-        known = await self.register.ask(self.register.open, id)
+    async def known(self, id: str, keep: bool = True) -> Known:
+        """`keep`: whether an app that asks for it is enough for it to stay in the register."""
+        known = await self.register.ask(self.register.open if keep else self.register.item, id)
         if not known:
             raise Problem("not-found", "IceTune doesn't know this item")
         if known.gone:
@@ -223,14 +225,16 @@ class Catalogue:
             async def ask(part):
                 return await self.running(part).browse(None, limit, part.next, timeout=EACH)
         else:
-            known = await self.known(parent)
+            known = await self.known(parent, keep=False)
             if not known.item["browsable"]:
                 return {"items": [], "next": None, "partial": False}
             source = self.source(known)
             names = [source.instance]
 
             async def ask(part):
-                return await self.ask(source, lambda it: it.browse(source.key, limit, part.next, timeout=ONLY))
+                page = await self.ask(source, lambda it: it.browse(source.key, limit, part.next, timeout=ONLY))
+                await self.register.ask(self.register.open, parent)
+                return page
 
         return await self.page(client, ("browse", parent, instance), names, ask, limit, cursor, one_after_another)
 
@@ -244,6 +248,7 @@ class Catalogue:
         """One page of a list that several instances fill. `ask(part)` gets a Page from one of them."""
         parts, errors = self.cursors.get(client, query, cursor) if cursor else (
             [Part(name, self.supervisor.instances[name].connector) for name in names], {})
+        lost = []  # what there was no room for
         errors = dict(errors)  # of the whole list: once a part is missing, the rest doesn't make it complete
         # The first page asks everyone. Later ones ask whoever's entries may be needed now and aren't here yet.
         due = {p.instance for p in (parts[:1] if cursor and arrange is one_after_another else parts)
@@ -267,7 +272,9 @@ class Catalogue:
                 errors[part.instance] = Problem(
                     "source-failed", "IceTune refused every entry on a page", source=part.instance).document
             elif None in known:
-                errors[part.instance] = Problem("source-failed", FULL, source=part.instance).document
+                lost.append(Problem("register-full", FULL, source=part.instance) if self.register.full else Problem(
+                    "rate-limited", ROOM, source=part.instance, retry_after=5))
+                errors[part.instance] = lost[-1].document
             return Part(part.instance, part.connector, part.items + items, page.next, page.next is not None)
 
         answers = await asyncio.gather(*(filled(part) for part in parts))
@@ -285,6 +292,10 @@ class Catalogue:
             if not known:  # it had to make room for others since the list was begun
                 errors.setdefault(whose[id], Problem("source-failed", LEFT, source=whose[id]).document)
         items = [self.shown(known) for known in found if known and not known.gone]
+        if not items and lost:  # an empty list would look like "nothing found"
+            raise lost[0]
+        if ids and not any(found) and cursor:
+            raise Problem("cursor-expired", LEFT)
         page = {"items": items, "next": self.cursors.add(client, query, parts, errors) if parts else None,
                 "partial": bool(errors)}
         if errors:

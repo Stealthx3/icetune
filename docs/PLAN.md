@@ -66,6 +66,12 @@ reference sources (the fixture provider and admin playlists), and marks the 0.1 
 - [x] An instance id that is used again for another connector must not make old item ids point to that one
 - [ ] An audio file that hangs on the extensions volume mustn't hold up IceTune's end until Docker kills it (review of
       icetune#25; harmless for now, since it only reads)
+- [ ] Before 0.4 or the first large source (review of icetune#26): a share of the kept entries for each client, and a way on the
+      panel to let go of a removed connector's entries. Until then one client can fill the register for good
+- [ ] Before 0.4 or the first large source (review of icetune#26): the panel asks also when an instance gets another server's
+      address, because its old item ids would lead there; and two tokens together mustn't hold all places for pictures
+- [ ] When a connector's channel closes while it answers, the SDK prints "Task exception was never retrieved"
+      (`ConnectionResetError`). Harmless, but connector authors would look for a fault of their own (review of icetune#26)
 - [ ] Exit check: fixture and playlist items play from the stream endpoint in the test player and a standalone media
       player; a failing source falls back to the next
 
