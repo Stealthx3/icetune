@@ -202,3 +202,6 @@ open. Add entries with `node ../icesuite-devkit/bin/icesuite.mjs repo-check log 
   gives a start 10 minutes — _why:_ with 1,000,000 entries the change to tables version 3 never succeeded in the 16 MB of
   `/tmp`, and it takes one to three minutes. The price: a start that fails for good shows as "unhealthy" only after 10 minutes,
   but the log says why at once
+- **2027-01-01** · decision · session (owner may veto) · What apps use may take 95 % of the register. Above that new entries are
+  refused, and a list with nothing else to show answers the new 507 `register-full` — _why:_ they would be removed again at
+  once, and apps would hold ids that lead nowhere; an empty list would look like "nothing found"
