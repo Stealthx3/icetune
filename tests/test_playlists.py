@@ -363,6 +363,15 @@ def test_no_title_shows_an_address():
                           "https://radio.example.org/t0ken.mp3\n#EXTINF:1,\u200b\nmusic/a song.mp3"})
 
 
+def test_letters_that_need_invisible_ones():
+    async def test(it, _):
+        song, = await entries(it)
+        assert song.title == "\u0645\u06cc\u200c\u0631\u0648\u0645 x"
+        assert (await it.resolve(song.key)).source.path == "\u0645\u06cc\u200c.mp3"
+
+    using(test, {"a.m3u": "#EXTINF:1,\u0645\u06cc\u200c\u0631\u0648\u0645\x07x\n\u0645\u06cc\u200c.mp3"})
+
+
 def test_an_address_with_a_password():
     url = "https://somebody:p%40ss@lists.example.org/all.m3u"  # pii-scan: allow (made up)
 

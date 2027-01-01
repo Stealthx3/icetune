@@ -55,7 +55,8 @@ Most programs can write relative paths when they export a playlist. Often that h
 music.
 
 Links are never followed, neither for playlists nor for music. Where a server's name really leads shows only when an entry is
-played. If it is the home network after all, IceTune refuses it then, and its log says so.
+played. If it is the home network after all, IceTune refuses it then, and its log says so. The same goes for an `http` entry that
+holds the token of a playlist with an `https` address.
 
 ## Ids, and what apps remember
 

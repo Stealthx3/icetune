@@ -6,6 +6,7 @@ import base64
 import hashlib
 import re
 import time
+import unicodedata
 from collections import Counter
 from typing import NamedTuple
 from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
@@ -227,7 +228,7 @@ def located(entry: reader.Entry, base: str | None, folder: str) -> sdk.File | sd
     if ".." in steps or "\\" in place:
         raise Left(OUTSIDE)
     path = "/".join([folder, *steps] if folder else steps)
-    if not steps or len(path) > 1000 or not path.isprintable():
+    if not steps or len(path) > 1000 or any(map(control, path)):
         raise Left(UNFIT)
     if path.lower().endswith(KINDS):
         raise Left(NESTED)
@@ -293,8 +294,15 @@ def without_tokens(url: str) -> str:
 # What people see
 
 
+def control(c: str) -> bool:
+    return unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp")
+
+
 def readable(text: str) -> str:
-    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    """Without control characters, and nothing at all if nobody could see it. Others that don't show stay: Persian and
+    some emoji need them."""
+    text = " ".join("".join(" " if control(c) else c for c in text).split())
+    return text if any(c.isprintable() for c in text) else ""
 
 
 def title_of(entry: reader.Entry, source, n: int) -> str:
